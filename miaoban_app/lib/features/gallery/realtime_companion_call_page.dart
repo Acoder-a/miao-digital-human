@@ -219,29 +219,39 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
           final client = LiveTalkingClient(endpoint);
           try {
             await client.checkReachable();
-            var sourceVideo = await LocalAvatarRuntime.savedVideo(
-              widget.profileId,
-            );
-            if (sourceVideo == null ||
-                !await sourceVideo.exists() ||
-                await sourceVideo.length() < 1024) {
-              final temp = await getTemporaryDirectory();
-              sourceVideo = File(
-                p.join(
-                  temp.path,
-                  'miaoban-livetalking-${widget.profileId}.mp4',
-                ),
-              );
-              await connection.downloadCompanionVideo(
+            // A prepared avatar can survive LiveTalking restarts, whereas
+            // /api/avatar/tasks is an in-memory job list. Try the avatar
+            // directly first; only upload/reprocess if loading fails.
+            try {
+              await client.connect(profileId: widget.profileId);
+            } catch (_) {
+              await client.disconnect();
+              var sourceVideo = await LocalAvatarRuntime.savedVideo(
                 widget.profileId,
-                sourceVideo.path,
               );
-            }
-            if (!await client.isAvatarReady(widget.profileId)) {
+              if (sourceVideo == null ||
+                  !await sourceVideo.exists() ||
+                  await sourceVideo.length() < 1024) {
+                final temp = await getTemporaryDirectory();
+                sourceVideo = File(
+                  p.join(
+                    temp.path,
+                    'miaoban-livetalking-${widget.profileId}.mp4',
+                  ),
+                );
+                await connection.downloadCompanionVideo(
+                  widget.profileId,
+                  sourceVideo.path,
+                );
+              }
               if (mounted) setState(() => callState = 'avatarGenerating');
               await client.prepareAvatar(widget.profileId, sourceVideo);
+              if (!mounted) {
+                await client.dispose();
+                return;
+              }
+              await client.connect(profileId: widget.profileId);
             }
-            await client.connect(profileId: widget.profileId);
             if (!mounted) {
               await client.dispose();
               return;
@@ -1247,7 +1257,9 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
                                   borderRadius: BorderRadius.circular(28),
                                   child: profile != null && service != null
                                       ? (widget.profileId != 'miaoban' &&
-                                                profile!['has_photo'] == true)
+                                                (profile!['has_photo'] == true ||
+                                                    profile!['has_source_video'] ==
+                                                        true))
                                             ? DigitalHumanCallView(
                                                 controller: digitalHuman,
                                                 service: service!,
