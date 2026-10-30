@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <style>
+    * { box-sizing: border-box; }
+    html, body, #stage { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #07111f; }
+    #stage { position: relative; }
+    #stage canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+    .pet-tools { position: absolute; top: 142px; right: 8px; display: flex; flex-direction: column; gap: 6px; z-index: 2; }
+    .pet-tools button { border: 1px solid #345363; border-radius: 14px; background: #142638d9; color: #c2d4e2; padding: 6px 9px; font: 11px sans-serif; }
+    #pet-hint { position: absolute; bottom: 142px; width: 100%; text-align: center; color: #8faab7; font: 10px sans-serif; pointer-events: none; z-index: 2; }
+    #status { position: absolute; top: 50%; left: 0; right: 0; text-align: center; color: #c2d4e2; font: 13px sans-serif; }
+  </style>
+</head>
+<body>
+  <div id="stage"><div class="pet-tools"><button id="pet-mode">切换旋转</button><button id="pet-reset">归位</button></div><div id="pet-hint">全屏按住拿起 · 快速晃动 · 向下拖放倒</div></div><p id="status">正在准备 3D 形象…</p>
+  <script src="call.bundle.js" defer></script>
+</body>
+</html>

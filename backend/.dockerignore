@@ -1,0 +1,34 @@
+# 不进镜像的内容（减小镜像、避免泄露密钥与本地大文件）
+.env
+.env.*
+!.env.example
+
+# 运行时数据卷，不应烘焙进镜像
+storage/
+logs/
+
+# Python 缓存与虚拟环境
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# 大权重 / 模型文件（运行时按需下载或挂载）
+models/
+*.bin
+*.pt
+*.onnx
+
+# GPU 数字人侧代码（本次不上云，主后端不 import）
+third_party/
+mynah/
+
+# 静态资源 / 文档 / 临时探针脚本
+assets/
+docs/
+_test_*/
+probe_*
+backup.py
+restore_backup.py
+*.log

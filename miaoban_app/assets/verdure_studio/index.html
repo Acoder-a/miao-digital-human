@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <meta name="theme-color" content="#eaf3f5" />
+    <title>Verdure EMO V2</title>
+    <link rel="stylesheet" href="studio.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <div><span class="eyebrow">VERDURE EMO V2</span><h1>3D 形象实验室</h1></div>
+        <button id="reset" type="button">重置视角</button>
+      </header>
+      <section id="stage" aria-label="可旋转的 Verdure EMO V2 三维模型">
+        <div id="loading"><i></i><b>正在装配真实机器人零件</b><small id="load-text">准备模型…</small></div>
+        <div class="hint" id="interaction-hint">点一点 · 拖动陪它玩 · 松手归位</div>
+      </section>
+      <section class="panel">
+        <div class="section-title"><span>互动方式</span><button id="mode" type="button">切换旋转查看</button></div>
+        <div id="actions" class="segmented">
+          <button data-action="nod">点头问好</button><button data-action="dance">开心踏步</button><button data-action="recover">放下站稳</button>
+        </div>
+        <div class="control">
+          <label>组件拆装 <button id="restore-parts" type="button">全部装回</button></label>
+          <p class="help">取消勾选即可拆下，自动保存并用于通话。面部屏幕始终保留。</p>
+          <div id="component-list" class="component-list"></div>
+        </div>
+        <div class="section-title skin-title"><span>外观皮肤</span><button id="rotate" type="button">自动旋转</button></div>
+        <div id="parts" class="parts"></div>
+        <div class="control">
+          <label><span id="part-label">头部外壳</span><code id="hex-label">#E7EEF9</code></label>
+          <div class="colour-row"><input id="colour" type="color" value="#e7eef9" /><input id="hex" maxlength="7" value="#E7EEF9" /></div>
+        </div>
+        <div class="control">
+          <label>材质质感</label>
+          <div id="finishes" class="segmented">
+            <button data-finish="matte" type="button">哑光</button>
+            <button data-finish="gloss" class="active" type="button">亮面</button>
+            <button data-finish="metal" type="button">金属</button>
+          </div>
+        </div>
+        <div class="control">
+          <label>面部表情 <small>显示于原生黑色屏幕</small></label>
+          <div id="emotions" class="emotions"></div>
+        </div>
+        <div class="control">
+          <label>预设皮肤</label>
+          <div id="presets" class="presets"></div>
+        </div>
+      </section>
+    </main>
+    <script src="studio.bundle.js" defer></script>
+  </body>
+</html>

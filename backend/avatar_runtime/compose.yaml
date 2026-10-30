@@ -1,0 +1,23 @@
+services:
+  miaoban-avatar:
+    build:
+      context: ../..
+      dockerfile: backend/avatar_runtime/Dockerfile
+    restart: unless-stopped
+    environment:
+      MIAOBAN_AVATAR_RUNTIME_TOKEN: ${MIAOBAN_AVATAR_RUNTIME_TOKEN:?Set a long random runtime token}
+      MIAOBAN_AVATAR_DATA: /data
+      MIAOBAN_MUSETALK_MODEL_DIR: /models
+      MIAOBAN_OPENAVATARCHAT_SRC: /app/openavatarchat/src
+    ports:
+      - "127.0.0.1:18080:18080"
+    volumes:
+      - ${MIAOBAN_AVATAR_DATA_HOST:-/srv/miaoban/avatar-runtime}:/data
+      - ${MIAOBAN_MUSETALK_MODEL_DIR_HOST:-/srv/miaoban/musetalk-models}:/models:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

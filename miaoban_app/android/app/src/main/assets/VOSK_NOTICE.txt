@@ -1,0 +1,7 @@
+Offline Chinese speech recognition: Vosk API / Alpha Cephei.
+Source: https://github.com/alphacep/vosk-api
+Library com.alphacephei:vosk-android:0.3.75
+Model vosk-model-small-cn-0.22 (Apache-2.0), obtained without modification from
+https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip
+License: https://www.apache.org/licenses/LICENSE-2.0
+The packaged model is copied to private app storage at first voice activation.

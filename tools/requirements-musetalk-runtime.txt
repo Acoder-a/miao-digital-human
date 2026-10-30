@@ -1,0 +1,28 @@
+# Isolated MuseTalk inference environment; keep it separate from the app API.
+--extra-index-url https://download.pytorch.org/whl/cu121
+torch==2.5.0+cu121
+torchvision==0.20.0+cu121
+torchaudio==2.5.0+cu121
+numpy==1.26.4
+opencv-python==4.9.0.80
+diffusers==0.30.2
+accelerate==0.28.0
+transformers==4.44.2
+huggingface-hub>=0.23.2,<1.0
+librosa==0.10.2
+einops==0.8.1
+omegaconf==2.3.0
+soundfile==0.13.1
+loguru>=0.7.2
+tqdm>=4.66.0
+pydantic>=2.9,<3
+Pillow>=10,<12
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+python-multipart>=0.0.9
+onnxruntime-gpu>=1.17,<2
+imageio[ffmpeg]>=2.37
+ffmpeg-python>=0.2.0
+scikit-image>=0.22
+pyyaml>=6
+requests>=2.32.3

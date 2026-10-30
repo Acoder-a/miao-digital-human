@@ -1,0 +1,121 @@
+package cn.miaoban.miaoban_app
+
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URI
+import java.util.concurrent.Executors
+
+/** Authenticated desktop chat using the same backend, memory and cloud TTS as App calls. */
+class DesktopPetChat(private val result: (Reply?, String?) -> Unit) {
+    data class Session(val base: String, val authorization: String)
+    data class Reply(val text: String, val emotion: String, val audio: ByteArray?, val audioError: Boolean)
+    private val executor = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile private var session: Session? = null
+    @Volatile private var generation = 0
+    @Volatile private var connection: HttpURLConnection? = null
+    @Volatile private var callId: String? = null
+    var busy = false; private set
+    private var closed = false
+    private val voice = "longanlingxin_v3.1"
+
+    fun configure(next: Session?) {
+        if (next == session) return
+        generation++; connection?.disconnect(); session = next; callId = null; busy = false
+    }
+    fun send(text: String, screen: ByteArray? = null): Boolean {
+        if (busy || closed) return false
+        val credentials = session
+        if (credentials == null) { result(null, "请先打开 App 登录并连接 AI，再开启桌宠聊天"); return false }
+        if (text.isBlank()) return false
+        busy = true
+        val version = generation
+        executor.execute {
+            try {
+                if (version != generation || closed) return@execute
+                if (screen != null) {
+                    val capabilities = JSONObject(String(request(credentials, "/api/v1/companion/capabilities", "GET"), Charsets.UTF_8))
+                    require(capabilities.optBoolean("screen_companion")) { "当前后端尚未启用屏幕视觉陪看，请更新或连接支持的后端" }
+                }
+                var id = callId
+                if (id == null) {
+                    val start = JSONObject(String(request(credentials, "/api/v1/companion/calls", "POST",
+                        JSONObject().put("profile_id", "miaoban").put("voice", voice).toString().toByteArray(), "application/json"), Charsets.UTF_8))
+                    id = start.getString("id")
+                    if (version == generation) callId = id
+                }
+                if (version != generation || closed) return@execute
+                val safeId = encode(id)
+                val boundary = "MiaobanDesktop${System.nanoTime()}"
+                val form = java.io.ByteArrayOutputStream()
+                form.write(("--$boundary\r\nContent-Disposition: form-data; name=\"voice\"\r\n\r\n$voice\r\n" +
+                    "--$boundary\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\n${text.take(2000)}\r\n").toByteArray(Charsets.UTF_8))
+                if (screen != null) {
+                    require(screen.size <= 500000) { "屏幕画面过大" }
+                    form.write("--$boundary\r\nContent-Disposition: form-data; name=\"screen_image\"; filename=\"screen.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".toByteArray())
+                    form.write(screen); form.write("\r\n".toByteArray())
+                }
+                form.write("--$boundary--\r\n".toByteArray())
+                val body = form.toByteArray()
+                val turn = JSONObject(String(request(credentials, "/api/v1/companion/calls/$safeId/turns", "POST", body,
+                    "multipart/form-data; boundary=$boundary"), Charsets.UTF_8))
+                if (version != generation) return@execute
+                val emotion = turn.optJSONObject("emotion")?.optString("emotion", "smile") ?: "smile"
+                var audioError = false
+                val audio = try { request(credentials, "/api/v1/companion/calls/$safeId/turns/${encode(turn.getString("id"))}/audio", "GET") }
+                    catch (_: Exception) { audioError = true; null }
+                val reply = Reply(turn.getString("reply_text"), emotion, audio, audioError)
+                main.post { if (!closed && version == generation) { busy = false; result(reply, null) } }
+            } catch (e: Exception) {
+                val message = when (e) {
+                    is java.net.SocketTimeoutException -> "AI 回复超时，请稍后重试"
+                    is javax.net.ssl.SSLException -> "AI 连接证书验证失败，请检查服务器证书"
+                    else -> e.message?.take(180) ?: "桌宠聊天连接失败"
+                }
+                main.post { if (!closed && version == generation) { busy = false; result(null, message) } }
+            }
+        }
+        return true
+    }
+    private fun encode(value: String) = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    private fun request(s: Session, path: String, method: String, body: ByteArray? = null, contentType: String = "application/json"): ByteArray {
+        val url = URI(s.base.trimEnd('/') + path).toURL()
+        require(url.protocol in listOf("https", "http") && url.userInfo == null) { "AI 地址无效" }
+        val conn = (url.openConnection() as HttpURLConnection)
+        connection = conn
+        try {
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = if (path.endsWith("/end")) 3000 else 10000
+            conn.readTimeout = if (path.endsWith("/end")) 3000 else 90000
+            conn.requestMethod = method
+            conn.setRequestProperty("Authorization", s.authorization)
+            if (body != null) {
+                conn.doOutput = true; conn.setRequestProperty("Content-Type", contentType)
+                conn.setFixedLengthStreamingMode(body.size); conn.outputStream.use { it.write(body) }
+            }
+            if (conn.responseCode !in 200..299) {
+                val code = conn.responseCode
+                if (code == 404) callId = null
+                val detail = try { conn.errorStream?.bufferedReader()?.use {
+                    val data = JSONObject(it.readText().take(4096))
+                    data.optJSONObject("error")?.optString("message") ?: data.optString("detail")
+                } } catch (_: Exception) { null }
+                throw IllegalStateException(if (code == 401 || code == 403) "登录已过期，请回 App 重新登录" else detail?.takeIf { it.isNotBlank() }?.take(160) ?: "AI 服务暂不可用（$code）")
+            }
+            return conn.inputStream.use { stream ->
+                val bytes = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) { val count = stream.read(buffer); if (count < 0) break; require(bytes.size() + count <= 12 * 1024 * 1024) { "语音回复过大" }; bytes.write(buffer, 0, count) }
+                bytes.toByteArray()
+            }
+        } finally { conn.disconnect(); if (connection === conn) connection = null }
+    }
+    fun close() {
+        closed = true; generation++; connection?.disconnect(); main.removeCallbacksAndMessages(null)
+        val id = callId; val credentials = session
+        if (id != null && credentials != null) executor.execute { try { request(credentials, "/api/v1/companion/calls/${encode(id)}/end", "POST", byteArrayOf()) } catch (_: Exception) { } }
+        executor.shutdown()
+    }
+}

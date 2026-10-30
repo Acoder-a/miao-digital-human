@@ -1,0 +1,12 @@
+Robocat - Expressive Faces, Interactive Fun!
+Copyright: setyosn
+Source: https://rive.app/marketplace/12335-23415-robocat-expressive-faces-interactive-fun/
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+License text: https://creativecommons.org/licenses/by/4.0/
+
+The bundled miaoban_robot_cat.riv is based on the CC BY remix "Robot Cat"
+by rukshan.amodaya.e:
+https://rive.app/community/files/14835-27986-robot-cat/
+
+The work is integrated as the animated companion carrier. Miaoban renders its
+own realtime facial expressions and user portrait inside the carrier face area.
