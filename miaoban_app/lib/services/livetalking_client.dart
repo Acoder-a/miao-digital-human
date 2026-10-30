@@ -34,37 +34,62 @@ class LiveTalkingClient {
     }
   }
 
-  Future<bool> isAvatarReady(String profileId) async {
-    final response = await http
-        .get(
-          Uri.parse(
-            '$_base/v1/avatars/${Uri.encodeComponent(profileId)}/status',
-          ),
-        )
-        .timeout(const Duration(seconds: 6));
-    if (response.statusCode == 404) return false;
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw StateError('LiveTalking 人物状态查询失败（HTTP ${response.statusCode}）');
-    }
-    return (jsonDecode(response.body) as Map<String, dynamic>)['state'] ==
-        'ready';
-  }
-
+  /// Official LiveTalking uses an asynchronous avatar generation task.
+  /// Its /api/avatar/task endpoints are not the legacy MuseTalk /v1/avatars API.
   Future<void> prepareAvatar(String profileId, File sourceVideo) async {
     final request = http.MultipartRequest(
       'POST',
-      Uri.parse('$_base/v1/avatars/${Uri.encodeComponent(profileId)}/prepare'),
-    )..files.add(await http.MultipartFile.fromPath('video', sourceVideo.path));
-    final response = await request.send().timeout(const Duration(minutes: 16));
+      Uri.parse('$_base/api/avatar/task'),
+    )
+      ..fields['model'] = 'wav2lip'
+      ..fields['avatar_id'] = profileId
+      ..fields['img_size'] = '256'
+      ..fields['face_det_batch_size'] = '4'
+      ..files.add(
+        await http.MultipartFile.fromPath('video_file', sourceVideo.path),
+      );
+    final response = await request.send().timeout(const Duration(minutes: 2));
     final body = await response.stream.bytesToString();
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw StateError('人物视频预处理失败（HTTP ${response.statusCode}）：$body');
+      throw StateError('数字人素材任务创建失败（HTTP ${response.statusCode}）：$body');
     }
-    final data = jsonDecode(body) as Map<String, dynamic>;
-    if (data['state'] != 'ready') {
-      throw StateError('LiveTalking 未能完成这个人物视频的预处理');
+    final created = jsonDecode(body) as Map<String, dynamic>;
+    if (created['code'] != 0) {
+      throw StateError('数字人素材任务创建失败：${created['msg'] ?? body}');
     }
-    avatarId = profileId;
+    final data = Map<String, dynamic>.from(created['data'] as Map? ?? {});
+    final taskId = data['task_id']?.toString();
+    if (taskId == null || taskId.isEmpty) {
+      throw const FormatException('LiveTalking 未返回 Avatar 生成任务 ID');
+    }
+
+    final deadline = DateTime.now().add(const Duration(minutes: 16));
+    while (DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(seconds: 2));
+      final statusResponse = await http
+          .get(Uri.parse('$_base/api/avatar/task/${Uri.encodeComponent(taskId)}'))
+          .timeout(const Duration(seconds: 10));
+      if (statusResponse.statusCode < 200 ||
+          statusResponse.statusCode >= 300) {
+        throw StateError('数字人素材状态查询失败（HTTP ${statusResponse.statusCode}）');
+      }
+      final result =
+          jsonDecode(statusResponse.body) as Map<String, dynamic>;
+      if (result['code'] != 0) {
+        throw StateError('数字人素材状态查询失败：${result['msg']}');
+      }
+      final task = Map<String, dynamic>.from(result['data'] as Map? ?? {});
+      switch (task['status']) {
+        case 'completed':
+          avatarId = profileId;
+          return;
+        case 'failed':
+          throw StateError(
+            '人物视频预处理失败：${task['error_msg'] ?? '未知原因'}',
+          );
+      }
+    }
+    throw TimeoutException('人物视频预处理超过 16 分钟，请查看 LiveTalking 运行日志');
   }
 
   Future<void> connect({String? profileId}) async {
