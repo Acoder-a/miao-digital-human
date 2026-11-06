@@ -29,6 +29,14 @@ echo [2/6] Starting LiveTalking GPU service...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PROJECT%\tools\start-livetalking.ps1" -Action Start >> "%RUNLOG%" 2>&1
 if errorlevel 1 goto :failed
 
+echo Starting idle motion preparation...
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PROJECT%\tools\start-idle-worker.ps1" >> "%RUNLOG%" 2>&1
+if errorlevel 1 goto :failed
+
+echo Starting local WebRTC relay...
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PROJECT%\tools\start-local-turn.ps1" >> "%RUNLOG%" 2>&1
+if errorlevel 1 goto :failed
+
 echo [3/6] Starting ADB...
 "%ADB%" -P %ADB_PORT% kill-server >nul 2>&1
 "%ADB%" -P %ADB_PORT% start-server >> "%RUNLOG%" 2>&1
@@ -42,6 +50,18 @@ if errorlevel 1 goto :failed
 echo [5/6] Creating the USB service tunnel...
 "%ADB%" -P %ADB_PORT% reverse tcp:8010 tcp:8010 >> "%RUNLOG%" 2>&1
 if errorlevel 1 goto :failed
+"%ADB%" -P %ADB_PORT% reverse tcp:3478 tcp:3478 >> "%RUNLOG%" 2>&1
+if errorlevel 1 goto :failed
+"%ADB%" -P %ADB_PORT% reverse --list | findstr /C:"tcp:8010 tcp:8010" >nul
+if errorlevel 1 (
+  echo ADB reverse for port 8010 was not established. >> "%RUNLOG%"
+  goto :failed
+)
+"%ADB%" -P %ADB_PORT% reverse --list | findstr /C:"tcp:3478 tcp:3478" >nul
+if errorlevel 1 (
+  echo ADB reverse for port 3478 was not established. >> "%RUNLOG%"
+  goto :failed
+)
 
 echo [6/6] Installing Miaoban 1.0.15 while preserving app data...
 "%ADB%" -P %ADB_PORT% install -r "%APK%" >> "%RUNLOG%" 2>&1

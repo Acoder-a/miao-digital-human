@@ -21,8 +21,6 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from .agents import Context, ToolRegistry, build_manager
-from .avatar_runtime import AvatarRuntimeClient
-from .mobile_avatar import MobileAvatarService
 from .auth import AuthError, AuthStore
 from .comic_art import LAYOUTS, compose_comic, validate_captions, validate_anchors
 from .comic_captions import suggest_captions
@@ -125,9 +123,6 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
         base_settings.image_api_key, base_settings.image_endpoint,
         os.getenv("MIAOBAN_PUBLIC_API_ORIGIN", ""))
     companion_chat = CompanionChat(os.getenv("MIAOBAN_COMPANION_LLM_URL", ""))
-    avatar_runtime = AvatarRuntimeClient(
-        base_settings.avatar_runtime_url, base_settings.avatar_runtime_token)
-    mobile_avatar = MobileAvatarService()
 
     @dataclass
     class UserRuntime:
@@ -271,7 +266,6 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
         if zc is not None:
             await asyncio.to_thread(stop_discovery, zc)
         await speech.close()
-        await mobile_avatar.close()
         await registry.close()
 
     app = FastAPI(title="喵伴 Agent API", version="2.0.0", lifespan=lifespan)
@@ -285,7 +279,6 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
     app.state.companion = companion
     app.state.companion_speech = speech
     app.state.companion_chat = companion_chat
-    app.state.avatar_runtime = avatar_runtime
     app.state.harness = harness
 
     @app.middleware("http")
@@ -461,7 +454,6 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
                 | {"has_photo": bool(value["photo_path"]),
                    "has_source_video": bool(value.get("avatar_video_path")),
                    "source_video_state": ("uploaded" if value.get("avatar_video_path") else "none"),
-                   "mouth_ready": bool(value.get("avatar_talking_path")),
                    "clone_state": value.get("clone_state", "none"),
                    "clone_voice_id": (value.get("clone_voice_id")
                                       if value.get("clone_state") == "ready" else None),
@@ -520,7 +512,6 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
 
     @app.get("/api/v1/companion/capabilities", dependencies=[Depends(authorized)])
     async def companion_capabilities():
-        avatar_available = await avatar_runtime.ready()
         return {"voices": [{"id": key, "name": label}
                            for key, label in speech.VOICES.items()],
                 "personality": companion.personality(),
@@ -531,8 +522,6 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
                 "speech_model": speech.MODEL,
                 "clone_ready": speech.clone_ready(),
                 "avatar_ready": bool(settings.image_api_key),
-                "digital_human_ready": avatar_available,
-                "avatar_engine": "musetalk" if avatar_available else "unavailable",
                 "chat_ready": bool(companion_chat.local_url or settings.image_api_key or
                                    (settings.api_key and not settings.local_text_only)),
                 "call_mode": "realtime_cloud_tts"}
@@ -586,67 +575,9 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
                                               ".m4a": "audio/mp4"}[path.suffix],
                             headers={"Cache-Control": "private, no-store"})
 
-    avatar_prepare_jobs: set[str] = set()
-
-    @app.get("/api/v1/companion/mobile-models", dependencies=[Depends(authorized)])
-    async def mobile_models():
-        return mobile_avatar.model_manifest()
-
-    @app.get("/api/v1/companion/mobile-models/archive", dependencies=[Depends(authorized)])
-    async def mobile_model_archive():
-        if not mobile_avatar.model_manifest().get("available"):
-            raise HTTPException(503, "手机口型模型尚未发布")
-        return FileResponse(mobile_avatar.models / "models.zip", media_type="application/zip")
-
-    def mobile_profile(profile_id: str):
-        profile = companion.profile(profile_id)
-        if not profile:
-            raise HTTPException(404, "陪伴人物不存在")
-        return profile
-
-    @app.get("/api/v1/companion/profiles/{profile_id}/mobile-avatar", dependencies=[Depends(authorized)])
-    async def mobile_avatar_status(profile_id: str):
-        mobile_profile(profile_id)
-        return mobile_avatar.status(settings.data_dir, profile_id)
-
-    @app.post("/api/v1/companion/profiles/{profile_id}/mobile-avatar", dependencies=[Depends(authorized)])
-    async def prepare_mobile_avatar(profile_id: str):
-        profile = mobile_profile(profile_id)
-        if mobile_avatar.status(settings.data_dir, profile_id)["state"] == "ready":
-            return mobile_avatar.status(settings.data_dir, profile_id)
-        try:
-            return mobile_avatar.queue(settings.data_dir, profile)
-        except ValueError as exc:
-            raise HTTPException(503, str(exc)) from exc
-
-    @app.get("/api/v1/companion/profiles/{profile_id}/mobile-avatar/archive", dependencies=[Depends(authorized)])
-    async def mobile_avatar_archive(profile_id: str):
-        mobile_profile(profile_id)
-        if mobile_avatar.status(settings.data_dir, profile_id)["state"] != "ready":
-            raise HTTPException(409, "人物素材尚未制作完成")
-        return FileResponse(mobile_avatar.directory(settings.data_dir, profile_id) / "avatar.zip",
-                            media_type="application/zip", headers={"Cache-Control": "private, no-store"})
-
-    def queue_avatar_prepare(profile: dict) -> None:
-        video_path = profile.get("avatar_video_path")
-        profile_id = profile["id"]
-        if not video_path or profile_id in avatar_prepare_jobs or not avatar_runtime.configured:
-            return
-        avatar_prepare_jobs.add(profile_id)
-
-        async def prepare():
-            try:
-                await avatar_runtime.prepare(profile_id, Path(video_path))
-            finally:
-                avatar_prepare_jobs.discard(profile_id)
-
-        asyncio.create_task(prepare())
-
     @app.get("/api/v1/companion/profiles", dependencies=[Depends(authorized)])
     async def companion_profiles():
         values = companion.profiles()
-        runtime_ready = await avatar_runtime.ready()
-        avatar_states: dict[str, str] = {}
         for value in values:
             if value.get("clone_state") == "pending" and value.get("clone_voice_id"):
                 try:
@@ -656,18 +587,9 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
                                                "ready" if state == "OK" else "failed")
                 except ModelError as exc:
                     logger.warning("Clone status unavailable profile=%s: %s", value["id"], exc)
-            if value.get("avatar_video_path"):
-                avatar_state = (await avatar_runtime.status(value["id"])
-                                if runtime_ready else "unavailable")
-                avatar_states[value["id"]] = avatar_state
-                if avatar_state == "pending":
-                    queue_avatar_prepare(value)
         result = []
         for value in values:
             public = public_companion_profile(value)
-            public["digital_human_state"] = avatar_states.get(value["id"], "none")
-            if value.get("avatar_video_path") or value.get("photo_path"):
-                public["mobile_avatar"] = mobile_avatar.status(settings.data_dir, value["id"])
             result.append(public)
         return result
 
@@ -683,26 +605,12 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
 
         async def generate_avatar():
             dest = settings.data_dir / "companion" / "avatars" / f"{profile_id}.png"
-            talking = settings.data_dir / "companion" / "avatars" / f"{profile_id}-talking.png"
             try:
                 await image.edit(Path(photo_path),
                     "将这张人物照片转为温暖的日系动漫正面半身肖像。保留真实人物的发型、眼镜、服装和面部辨识特征；"
                     "单人、正面、脸在画面中央且占主要面积，嘴巴清楚可见，柔和纯色背景。不要添加文字或其他人物。", dest)
                 if companion.profile(profile_id):
                     companion.avatar(profile_id, str(dest), "ready")
-                    try:
-                        await image.edit(dest,
-                            "保持这张动漫肖像的人物身份、发型、五官、表情、服装、背景、构图和尺寸完全一致；"
-                            "只让人物嘴巴自然地微微张开，像正在说话。不要重新设计整张图，不要添加其他内容。",
-                            talking)
-                        if companion.profile(profile_id):
-                            companion.talking_avatar(profile_id, str(talking))
-                        else:
-                            talking.unlink(missing_ok=True)
-                    except Exception as exc:
-                        talking.unlink(missing_ok=True)
-                        logger.warning("Talking portrait unavailable profile=%s: %s",
-                                       profile_id, exc)
                 else:
                     dest.unlink(missing_ok=True)
             except Exception:
@@ -754,14 +662,31 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
                 avatar_video_path = await save_companion_upload(
                     avatar_video, "avatar_videos", {"video/mp4", "video/quicktime"},
                     80 * 1024 * 1024)
-                # 视频可单独创建档案：提取首帧作为列表封面，驱动素材仍使用原视频。
-                if not photo_path:
-                    import av
-                    from PIL import Image
+                # Decode the uploaded container instead of trusting its filename or
+                # client MIME type. Keep source footage user-owned and account scoped.
+                import av
+                from PIL import Image
+                try:
                     with av.open(str(avatar_video_path)) as container:
                         stream = next(s for s in container.streams if s.type == "video")
+                        duration = (float(stream.duration * stream.time_base)
+                                    if stream.duration and stream.time_base else
+                                    float(container.duration / av.time_base)
+                                    if container.duration else 0)
+                        if not 5 <= duration <= 30:
+                            raise HTTPException(400, "人物视频时长须为 5–30 秒")
+                        if not (256 <= stream.width <= 1920 and
+                                256 <= stream.height <= 1920):
+                            raise HTTPException(400, "人物视频尺寸须在 256–1920 像素之间")
                         first_frame = next(container.decode(stream))
                         cover = first_frame.to_ndarray(format="rgb24")
+                except HTTPException:
+                    raise
+                except Exception as exc:
+                    raise HTTPException(400, "无法读取人物视频，请选择有效的 MP4 或 MOV 文件") from exc
+                # A front-facing single person and their explicit consent are required
+                # by the upload flow; this frame is only a cover, never an animation.
+                if not photo_path:
                     photo_dir = settings.data_dir / "companion" / "photos"
                     photo_dir.mkdir(parents=True, exist_ok=True)
                     photo_path = photo_dir / f"{uuid4()}.jpg"
@@ -787,12 +712,6 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
             raise
         if photo_path and settings.image_api_key and not avatar_video_path:
             queue_avatar(profile)
-        queue_avatar_prepare(profile)
-        if photo_path or avatar_video_path:
-            try:
-                mobile_avatar.queue(settings.data_dir, profile)
-            except ValueError:
-                logger.warning("Mobile avatar preparation not configured")
         return public_companion_profile(profile)
 
     @app.post("/api/v1/companion/profiles/{profile_id}/avatar/retry",
@@ -807,30 +726,14 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
         queue_avatar(profile)
         return public_companion_profile(companion.profile(profile_id))
 
-    @app.post("/api/v1/companion/profiles/{profile_id}/digital-human/retry",
-              dependencies=[Depends(authorized)])
-    async def retry_companion_digital_human(profile_id: str):
-        profile = companion.profile(profile_id)
-        if not profile:
-            raise HTTPException(404, "陪伴人物不存在")
-        if not profile.get("avatar_video_path"):
-            raise HTTPException(400, "此人物没有上传驱动视频")
-        if not await avatar_runtime.ready():
-            raise HTTPException(503, "数字人推理服务或模型权重尚未就绪")
-        queue_avatar_prepare(profile)
-        return public_companion_profile(profile) | {"digital_human_state": "processing"}
-
     @app.get("/api/v1/companion/profiles/{profile_id}/avatar", dependencies=[Depends(authorized)])
-    async def companion_avatar(profile_id: str, frame: str = "base"):
+    async def companion_avatar(profile_id: str):
         profile = companion.profile(profile_id)
         if not profile:
             raise HTTPException(404, "陪伴人物不存在")
         # 动漫头像未完成时显示已授权原图，避免出现无关的占位人脸。
-        if frame not in {"base", "talking"}:
-            raise HTTPException(400, "不支持的形象帧")
-        portrait = (profile.get("avatar_talking_path") if frame == "talking"
-                    else ((profile["avatar_path"] if profile["avatar_state"] == "ready"
-                           else None) or profile["photo_path"]))
+        portrait = ((profile["avatar_path"] if profile["avatar_state"] == "ready"
+                     else None) or profile["photo_path"])
         if not portrait:
             raise HTTPException(404, "此人物还没有形象照片")
         return FileResponse(account_file(portrait))
@@ -853,9 +756,6 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
     @app.delete("/api/v1/companion/profiles/{profile_id}", dependencies=[Depends(authorized)])
     async def delete_companion_profile(profile_id: str):
         profile = companion.profile(profile_id)
-        if profile and profile.get("avatar_video_path"):
-            if not await avatar_runtime.delete(profile_id):
-                raise HTTPException(503, "数字人推理服务暂不可用，请稍后重试删除人物")
         if profile and profile.get("clone_voice_id"):
             try:
                 await speech.delete_voice(profile["clone_voice_id"])
@@ -864,7 +764,6 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
         paths = companion.delete_profile(profile_id)
         if paths is None:
             raise HTTPException(404, "陪伴人物不存在")
-        await mobile_avatar.delete(settings.data_dir, profile_id)
         for raw in paths:
             path = Path(raw).resolve()
             if path.is_relative_to(settings.data_dir.resolve()):
@@ -1021,27 +920,10 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
                                 output.stat().st_size)
                 # 旧缓存也需修正 WAV 头，避免手机误判播放时长。
                 greeting_audio = speech.playable_wav(output.read_bytes())
-                greeting_frames = None
-                first_greeting_frame = None
-                if (profile.get("avatar_video_path") and await avatar_runtime.ready()
-                        and await avatar_runtime.status(profile["id"]) == "ready"):
-                    greeting_frames = avatar_runtime.frames(
-                        profile["id"], Path(profile["avatar_video_path"]), output)
-                    first_greeting_frame = await anext(greeting_frames, None)
                 if suppress_audio:
-                    if greeting_frames:
-                        await greeting_frames.aclose()
+                    pass
                 elif await send_bytes(greeting_audio):
-                    if first_greeting_frame and greeting_frames:
-                        if not suppress_audio and await send_bytes(first_greeting_frame):
-                            async for frame in greeting_frames:
-                                if suppress_audio or not await send_bytes(frame):
-                                    break
-                        else:
-                            await greeting_frames.aclose()
                     await send_json({"type": "audio_done", "greeting": True})
-                elif greeting_frames:
-                    await greeting_frames.aclose()
                 await send_json({"type": "state", "state": "listening"})
             except asyncio.CancelledError:
                 await send_json({"type": "state", "state": "listening"})
@@ -1169,31 +1051,7 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
                             output.stat().st_size)
                 runtime.companion.attach_turn_audio(turn["id"], str(output))
                 if not suppress_audio:
-                    frame_stream = None
-                    first_frame = None
-                    if (profile.get("avatar_video_path") and
-                            await avatar_runtime.ready() and
-                            await avatar_runtime.status(profile["id"]) == "ready"):
-                        frame_stream = avatar_runtime.frames(
-                            profile["id"], Path(profile["avatar_video_path"]), output)
-                        # 先等首帧就绪，再同时启动手机音频和画面，避免嘴型整体落后。
-                        first_frame = await anext(frame_stream, None)
-                    if suppress_audio:
-                        if frame_stream:
-                            await frame_stream.aclose()
-                    else:
-                        audio_sent = await send_bytes(output.read_bytes())
-                        if audio_sent:
-                            # 手机上的原生播放器播放合成音频；视频逐帧跟随同一 WAV。
-                            if first_frame and frame_stream:
-                                if not suppress_audio and await send_bytes(first_frame):
-                                    async for frame in frame_stream:
-                                        if suppress_audio or not await send_bytes(frame):
-                                            break
-                                else:
-                                    await frame_stream.aclose()
-                        elif frame_stream:
-                            await frame_stream.aclose()
+                    await send_bytes(output.read_bytes())
                 await send_json({"type": "audio_done", "turn_id": turn["id"]})
                 await send_json({"type": "state", "state": "listening"})
             except asyncio.CancelledError:

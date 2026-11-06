@@ -3,10 +3,6 @@
   [string]$Action = 'run',
   [string]$Device = '',
   [string]$ApiUrl = 'https://47.93.229.148',
-  [string]$AvatarConfigPath = '',
-  [ValidateSet('','musetalk','flashhead')]
-  [string]$AvatarEngine = '',
-  [switch]$PreferHostedAvatar,
   [string]$LiveTalkingUrl = '',
   [string]$Toolchain = 'E:\miaoban-toolchain'
 )
@@ -49,24 +45,10 @@ try {
       & $flutter pub get
       if ($LASTEXITCODE -ne 0) { throw "Flutter pub get exited with $LASTEXITCODE" }
       & (Join-Path $PSScriptRoot 'repair_plugin_paths.ps1') -ProjectPath $alias
-      $configCopy = $null
-      try {
-        if ($AvatarConfigPath) {
-          if (-not (Test-Path -LiteralPath $AvatarConfigPath)) { throw "数字人构建配置不存在：$AvatarConfigPath" }
-          # Flutter 从纯 ASCII 路径读取个人配置，构建后清理临时副本。
-          $configCopy = Join-Path $taskTemp ("miaoban-avatar-" + [guid]::NewGuid().ToString('N') + '.json')
-          Copy-Item -LiteralPath $AvatarConfigPath -Destination $configCopy
-        }
-        $avatarArg = if ($configCopy) { " --dart-define-from-file=`"$configCopy`"" } else { '' }
-        $engineArg = if ($AvatarEngine) { " --dart-define=MIAOBAN_DEFAULT_AVATAR_ENGINE=$AvatarEngine" } else { '' }
-        $hostedAvatarArg = if ($PreferHostedAvatar) { ' --dart-define=MIAOBAN_PREFER_HOSTED_AVATAR=true' } else { '' }
-        $liveTalkingArg = if ($LiveTalkingUrl) { " --dart-define=MIAOBAN_LIVETALKING_URL=$LiveTalkingUrl" } else { '' }
-        & $env:ComSpec /d /c "`"$flutter`" build apk --no-pub --debug --target-platform android-arm64 --dart-define=MIAOBAN_API_URL=$ApiUrl$avatarArg$engineArg$hostedAvatarArg$liveTalkingArg"
-      } finally {
-        if ($configCopy -and (Test-Path -LiteralPath $configCopy)) {
-          Remove-Item -LiteralPath $configCopy
-        }
-      }
+      $liveTalkingArg = if ($LiveTalkingUrl) { " --dart-define=MIAOBAN_LIVETALKING_URL=$LiveTalkingUrl" } else { '' }
+      $turnSecretPath = Join-Path $Toolchain 'turn-local-secret.txt'
+      $turnArg = if (Test-Path -LiteralPath $turnSecretPath) { ' --dart-define=MIAOBAN_LOCAL_TURN_PASSWORD=' + (Get-Content -LiteralPath $turnSecretPath -Raw).Trim() } else { '' }
+      & $env:ComSpec /d /c "`"$flutter`" build apk --no-pub --debug --target-platform android-arm64 --dart-define=MIAOBAN_API_URL=$ApiUrl$liveTalkingArg$turnArg"
     }
     'run' { if ($Device) { & $flutter run --no-pub -d $Device "--dart-define=MIAOBAN_API_URL=$ApiUrl" } else { & $flutter run --no-pub "--dart-define=MIAOBAN_API_URL=$ApiUrl" } }
     'setup-preview' { & (Join-Path $PSScriptRoot 'setup_preview_emulator.ps1') -Toolchain $Toolchain }

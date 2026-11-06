@@ -30,9 +30,15 @@ void main() {
         ),
       );
 
-      expect(find.text('创建陪伴人物'), findsOneWidget);
+      expect(find.text('创建数字人').first, findsOneWidget);
       expect(find.text('当前服务暂未提供音色克隆，仍可使用预设声音。'), findsOneWidget);
-      expect(find.text('照片可先作为通话形象；动漫化服务恢复后可在人物卡片重试生成。'), findsOneWidget);
+      expect(
+        find.text(
+          '声音样本会用于创建专属音色；照片和人物视频会安全上传并关联到该档案。'
+          '仅上传本人或已获明确授权的素材。删除人物会同时删除这些素材与专属音色。',
+        ),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     },
   );

@@ -1,5 +1,7 @@
 ﻿param(
+    [ValidateRange(1024, 65535)]
     [int]$Port = 8010,
+    [ValidateRange(1, 8)]
     [int]$BatchSize = 4,
     [string]$AvatarId = 'miaoban_primary',
     [ValidateSet('Start', 'Stop', 'Status')]
@@ -7,20 +9,47 @@
 )
 
 $ErrorActionPreference = 'Stop'
-$repoRoot = Split-Path -Parent $PSScriptRoot
-$modelPath = Join-Path $repoRoot 'models\LiveTalk\wav2lip256.pth'
-if (-not (Test-Path -LiteralPath $modelPath)) {
-    throw "找不到 Wav2Lip 权重：$modelPath"
-}
-
 $env:SystemRoot = 'C:\Windows'
 $env:WINDIR = 'C:\Windows'
 $env:ComSpec = 'C:\Windows\System32\cmd.exe'
 $env:Path = "C:\Windows\System32;C:\Windows;$env:Path"
 
-$check = & wsl.exe -d Ubuntu -- bash -lc 'test -x "$HOME/miaoban-runtime/livetalking/.venv/bin/python" && test -d "$HOME/miaoban-runtime/livetalking/data/avatars/miaoban_primary"'
+if ($Action -eq 'Stop') {
+    & wsl.exe -d Ubuntu -- systemctl stop miaoban-livetalking.service
+    Write-Host 'LiveTalking 已停止。'
+    exit $LASTEXITCODE
+}
+if ($Action -eq 'Status') {
+    & wsl.exe -d Ubuntu -- systemctl status miaoban-livetalking.service --no-pager
+    exit $LASTEXITCODE
+}
+
+if ($AvatarId -notmatch '^[A-Za-z0-9_-]{1,80}$') {
+    throw 'AvatarId 只能包含英文字母、数字、下划线和连字符。'
+}
+$existing = & 'C:\Windows\System32\curl.exe' --silent --noproxy '*' --max-time 3 "http://127.0.0.1:$Port/api/avatar/tasks"
+if ($LASTEXITCODE -eq 0) {
+    try {
+        $health = $existing | ConvertFrom-Json
+        if ($health.code -eq 0 -and $null -ne $health.data.tasks) {
+            Write-Host "LiveTalking 已在 http://127.0.0.1:$Port/ 运行。"
+            exit 0
+        }
+    } catch { }
+}
+$preflight = @"
+set -e
+cd `"`$HOME/miaoban-runtime/livetalking`"
+test -x .venv/bin/python
+test -f models/wav2lip.pth
+test -d `"data/avatars/$AvatarId`"
+command -v ffmpeg >/dev/null
+.venv/bin/python -c 'import torch; assert torch.cuda.is_available(), "CUDA is unavailable"; print("CUDA:", torch.cuda.get_device_name(0))'
+.venv/bin/python -c 'import socket, sys; s=socket.socket(); s.bind(("0.0.0.0", int(sys.argv[1]))); s.close()' $Port
+"@
+& wsl.exe -d Ubuntu -- bash -lc $preflight
 if ($LASTEXITCODE -ne 0) {
-    throw 'LiveTalking 运行环境或人物缓存缺失。请先完成模型安装和视频预处理。'
+    throw 'LiveTalking 检查失败：需要可用的 WSL CUDA、FFmpeg、Wav2Lip 权重和指定 Avatar 缓存。'
 }
 
 $unit = @"
@@ -44,16 +73,6 @@ if ($LASTEXITCODE -ne 0) { throw '无法写入 LiveTalking systemd 服务配置�
 & wsl.exe -d Ubuntu -- systemctl daemon-reload
 if ($LASTEXITCODE -ne 0) { throw 'systemd 配置刷新失败。' }
 
-if ($Action -eq 'Stop') {
-    & wsl.exe -d Ubuntu -- systemctl stop miaoban-livetalking.service
-    Write-Host 'LiveTalking 已停止。'
-    exit 0
-}
-if ($Action -eq 'Status') {
-    & wsl.exe -d Ubuntu -- systemctl status miaoban-livetalking.service --no-pager
-    exit $LASTEXITCODE
-}
-
 # WSL may shut down as soon as the last wsl.exe client exits, even while the
 # systemd unit is running. Keep one hidden client attached for the call session.
 $keepAlive = & wsl.exe -d Ubuntu -- pgrep -f '^sleep infinity$'
@@ -75,8 +94,17 @@ do {
     $statusText = & 'C:\Windows\System32\curl.exe' --silent --output NUL --write-out '%{http_code}' --noproxy '*' --max-time 3 "http://${wslAddress}:$Port/"
     if ($statusText -match '^\d{3}$') { $httpStatus = [int]$statusText }
     if ($httpStatus -ge 200 -and $httpStatus -lt 400) {
+        # The phone uses adb reverse to reach the Windows loopback address.
+        # A healthy WSL address alone is insufficient when WSL localhost
+        # forwarding is unavailable.
+        $loopbackStatus = & 'C:\Windows\System32\curl.exe' --silent --output NUL --write-out '%{http_code}' --noproxy '*' --max-time 3 "http://127.0.0.1:$Port/"
+        if ($loopbackStatus -notmatch '^[23]\d{2}$') {
+            throw "LiveTalking 在 WSL 内已启动，但 Windows 无法访问 http://127.0.0.1:$Port/。请检查 WSL localhost 转发；手机的 adb reverse 依赖此地址。"
+        }
         Write-Host "LiveTalking 已就绪：http://${wslAddress}:$Port/"
+        Write-Host "Windows/手机 USB 入口：http://127.0.0.1:$Port/"
         Write-Host "模型：Wav2Lip 256 · 人物：$AvatarId · batch=$BatchSize"
+        Write-Host '访问范围：本机/局域网实验环境；不要将 8010 端口直接公开到公网。'
         Write-Host "运行日志：WSL ~/miaoban-runtime/livetalking/livetalking.log"
         exit 0
     }

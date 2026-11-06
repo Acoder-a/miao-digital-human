@@ -297,30 +297,6 @@ class BackendService {
     );
   }
 
-  Future<Map<String, dynamic>> mobileAvatarModels() async => _map(
-    await client.get('/api/v1/companion/mobile-models'),
-  );
-
-  Future<void> downloadMobileAvatarModels(String path, {void Function(int, int)? progress}) async {
-    await client.download('/api/v1/companion/mobile-models/archive', path,
-        onReceiveProgress: progress, deleteOnError: true,
-        options: Options(receiveTimeout: const Duration(minutes: 10)));
-  }
-
-  Future<Map<String, dynamic>> prepareMobileAvatar(String profileId) async => _map(
-    await client.post('/api/v1/companion/profiles/${Uri.encodeComponent(profileId)}/mobile-avatar'),
-  );
-
-  Future<Map<String, dynamic>> mobileAvatarStatus(String profileId) async => _map(
-    await client.get('/api/v1/companion/profiles/${Uri.encodeComponent(profileId)}/mobile-avatar'),
-  );
-
-  Future<void> downloadMobileAvatar(String profileId, String path, {void Function(int, int)? progress}) async {
-    await client.download('/api/v1/companion/profiles/${Uri.encodeComponent(profileId)}/mobile-avatar/archive', path,
-        onReceiveProgress: progress, deleteOnError: true,
-        options: Options(receiveTimeout: const Duration(minutes: 5)));
-  }
-
   Future<Map<String, dynamic>> editReport(
     String id,
     String title,
@@ -465,26 +441,16 @@ class BackendService {
     ),
   );
 
-  Future<Uint8List> companionAvatar(String id, {bool talking = false}) async =>
-      Uint8List.fromList(
-        (await client.get<List<int>>(
-          '/api/v1/companion/profiles/${Uri.encodeComponent(id)}/avatar',
-          queryParameters: talking ? {'frame': 'talking'} : null,
-          options: Options(responseType: ResponseType.bytes),
-        )).data!,
-      );
+  Future<Uint8List> companionAvatar(String id) async => Uint8List.fromList(
+    (await client.get<List<int>>(
+      '/api/v1/companion/profiles/${Uri.encodeComponent(id)}/avatar',
+      options: Options(responseType: ResponseType.bytes),
+    )).data!,
+  );
 
   Future<Map<String, dynamic>> retryCompanionAvatar(String id) async => _map(
     await client.post(
       '/api/v1/companion/profiles/${Uri.encodeComponent(id)}/avatar/retry',
-    ),
-  );
-
-  Future<Map<String, dynamic>> retryCompanionDigitalHuman(
-    String id,
-  ) async => _map(
-    await client.post(
-      '/api/v1/companion/profiles/${Uri.encodeComponent(id)}/digital-human/retry',
     ),
   );
 

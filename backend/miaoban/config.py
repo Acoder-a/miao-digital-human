@@ -26,8 +26,6 @@ class Settings:
     harness_timeout_seconds: float = 180.0
     baidu_maps_api_key: str = field(default="", repr=False)
     travel_font_path: str = ""
-    avatar_runtime_url: str = ""
-    avatar_runtime_token: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -71,6 +69,4 @@ class Settings:
             harness_timeout_seconds=float(get("HARNESS_TIMEOUT_SECONDS", "180")),
             baidu_maps_api_key=get("BAIDU_MAPS_API_KEY"),
             travel_font_path=get("TRAVEL_FONT_PATH"),
-            avatar_runtime_url=get("MIAOBAN_AVATAR_RUNTIME_URL").rstrip("/"),
-            avatar_runtime_token=get("MIAOBAN_AVATAR_RUNTIME_TOKEN"),
         )

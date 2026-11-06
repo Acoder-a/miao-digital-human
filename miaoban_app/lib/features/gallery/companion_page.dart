@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:camera/camera.dart';
@@ -10,10 +9,13 @@ import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:video_player/video_player.dart';
+
 import '../../services/audio_service.dart';
 
 import '../../app/app_controller.dart';
 import '../../services/backend_service.dart';
+import '../../services/livetalking_client.dart';
 import 'realtime_companion_call_page.dart';
 
 class CompanionPage extends StatefulWidget {
@@ -33,6 +35,8 @@ class _CompanionPageState extends State<CompanionPage> {
   Timer? profileRefresh;
   bool refreshingProfiles = false;
   bool savingPersonality = false;
+  final Map<String, String> avatarTaskStates = {};
+  final Map<String, int> avatarTaskProgress = {};
 
   Future<void> _selectPersonality(String id) async {
     if (savingPersonality || service == null) return;
@@ -101,12 +105,6 @@ class _CompanionPageState extends State<CompanionPage> {
         capabilities = result[0] as Map<String, dynamic>;
         profiles = result[1] as List<Map<String, dynamic>>;
       });
-      for (final profile in profiles) {
-        if (profile['name'] == 'Nova · 动态演示') {
-          unawaited(_cacheBundledNovaVideo('${profile['id']}'));
-          break;
-        }
-      }
     } catch (e) {
       if (mounted) setState(() => error = BackendService.explain(e));
     } finally {
@@ -125,66 +123,6 @@ class _CompanionPageState extends State<CompanionPage> {
       ),
     );
     if (result == true) await _load();
-  }
-
-  Future<void> _addNovaDemo() async {
-    if (service == null || loading) return;
-    Map<String, dynamic>? existing;
-    for (final profile in profiles) {
-      if (profile['name'] == 'Nova · 动态演示') {
-        existing = profile;
-        break;
-      }
-    }
-    if (existing != null) {
-      await _cacheBundledNovaVideo('${existing['id']}');
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Nova 示例已在列表中，本机试片视频也已补齐')),
-      );
-      return;
-    }
-    try {
-      final temp = await getTemporaryDirectory();
-      final videoPath = p.join(temp.path, 'mynah-nova-motion.mp4');
-      final coverPath = p.join(temp.path, 'mynah-nova-cover.jpg');
-      await File(videoPath).writeAsBytes(
-        (await rootBundle.load('assets/demo/mynah-nova-motion.mp4'))
-            .buffer
-            .asUint8List(),
-        flush: true,
-      );
-      await File(coverPath).writeAsBytes(
-        (await rootBundle.load('assets/demo/mynah-nova-cover.jpg'))
-            .buffer
-            .asUint8List(),
-        flush: true,
-      );
-      final profile = await service!.createCompanionProfile(
-        name: 'Nova · 动态演示',
-        voice: defaultVoice,
-        photoPath: coverPath,
-        avatarVideoPath: videoPath,
-        consent: true,
-      );
-      await _cacheBundledNovaVideo('${profile['id']}');
-      if (mounted) await _load();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Nova 示例添加失败：${BackendService.explain(e)}')),
-        );
-      }
-    }
-  }
-
-  Future<void> _cacheBundledNovaVideo(String profileId) async {
-    final documents = await getApplicationDocumentsDirectory();
-    final directory = Directory(p.join(documents.path, 'digital_human_videos'));
-    await directory.create(recursive: true);
-    final destination = File(p.join(directory.path, '$profileId.mp4'));
-    if (await destination.exists() && await destination.length() > 1024) return;
-    final asset = await rootBundle.load('assets/demo/mynah-nova-motion.mp4');
-    await destination.writeAsBytes(asset.buffer.asUint8List(), flush: true);
   }
 
   Future<void> _memories(Map<String, dynamic> profile) async {
@@ -311,15 +249,110 @@ class _CompanionPageState extends State<CompanionPage> {
     }
   }
 
-  Future<void> _retryDigitalHuman(Map<String, dynamic> profile) async {
+  Future<void> _prepareLiveTalkingAvatar(
+    Map<String, dynamic> profile, {
+    bool force = false,
+  }) async {
+    final profileId = '${profile['id']}';
+    if (avatarTaskStates[profileId] == 'running') return;
+    final prefs = AppScope.of(context).prefs;
+    final endpoint =
+        prefs.getString('livetalking_endpoint')?.trim().isNotEmpty == true
+        ? prefs.getString('livetalking_endpoint')!.trim()
+        : (kDefaultLiveTalkingEndpoint.isNotEmpty
+              ? kDefaultLiveTalkingEndpoint
+              : 'http://127.0.0.1:8010');
+    final client = LiveTalkingClient(endpoint);
+    setState(() {
+      avatarTaskStates[profileId] = 'running';
+      avatarTaskProgress[profileId] = 0;
+    });
     try {
-      await service!.retryCompanionDigitalHuman(profile['id'] as String);
-      await _load();
+      await client.checkReachable();
+      final ready = !force && await client.isAvatarReady(profileId);
+      if (ready) {
+        if (mounted) setState(() => avatarTaskStates[profileId] = 'completed');
+        return;
+      }
+      var video = await LiveTalkingClient.savedVideo(profileId);
+      if (video == null) {
+        final temp = await getTemporaryDirectory();
+        video = File(p.join(temp.path, 'miaoban-livetalking-$profileId.mp4'));
+        await service!.downloadCompanionVideo(profileId, video.path);
+      }
+      await client.prepareAvatar(
+        profileId,
+        video,
+        force: force,
+        onProgress: (state, progress) {
+          if (!mounted) return;
+          setState(() {
+            avatarTaskStates[profileId] = state;
+            avatarTaskProgress[profileId] = progress;
+          });
+        },
+      );
+      if (mounted) {
+        setState(() {
+          avatarTaskStates[profileId] = 'completed';
+          avatarTaskProgress[profileId] = 100;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => avatarTaskStates[profileId] = 'failed');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('数字人生成失败：${BackendService.explain(e)}')),
+        );
+      }
+    } finally {
+      await client.dispose();
+    }
+  }
+
+  Future<void> _previewPersonVideo(Map<String, dynamic> profile) async {
+    final profileId = '${profile['id']}';
+    VideoPlayerController? controller;
+    try {
+      var video = await LiveTalkingClient.savedVideo(profileId);
+      if (video == null) {
+        final temp = await getTemporaryDirectory();
+        video = File(p.join(temp.path, 'miaoban-preview-$profileId.mp4'));
+        await service!.downloadCompanionVideo(profileId, video.path);
+      }
+      final player = VideoPlayerController.file(video);
+      controller = player;
+      await player.initialize();
+      await player.setLooping(true);
+      await player.play();
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('${profile['name']} · 人物视频'),
+          content: SizedBox(
+            width: 360,
+            child: AspectRatio(
+              aspectRatio: player.value.aspectRatio,
+              child: VideoPlayer(player),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      );
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(BackendService.explain(e))));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('人物视频无法预览：${BackendService.explain(e)}')),
+        );
       }
+    } finally {
+      await controller?.dispose();
     }
   }
 
@@ -503,11 +536,6 @@ class _CompanionPageState extends State<CompanionPage> {
                         icon: const Icon(Icons.person_add_alt_1_outlined),
                         label: const Text('创建人物'),
                       ),
-                      TextButton.icon(
-                        onPressed: _addNovaDemo,
-                        icon: const Icon(Icons.auto_awesome_outlined),
-                        label: const Text('Nova 示例'),
-                      ),
                     ],
                   ),
                   const Text('每个人物有自己的形象、声音和通话记忆。真人声音与照片须经本人授权。'),
@@ -533,24 +561,23 @@ class _CompanionPageState extends State<CompanionPage> {
                               ),
                               title: Text('${profile['name']}'),
                               subtitle: Text(
-                                '${switch (profile['digital_human_state']) {
-                                  'ready' => '视频数字人已就绪 · ',
-                                  'processing' => '正在准备视频数字人 · ',
-                                  'failed' => '数字人视频处理失败 · ',
-                                   'unavailable' => profile['has_source_video'] == true ? '人物视频已保存，接通后由电脑处理 · ' : '数字人服务暂不可用 · ',
-                                   _ => profile['has_source_video'] == true ? '人物视频已保存 · ' : '',
-                                 }}${profile['has_source_video'] == true ? '' : switch (profile['avatar_state']) {
-                                  'ready' => '数字人形象已就绪',
-                                  'pending' => '正在准备数字人画面',
-                                  'failed' => '数字人形象生成失败，可重试',
-                                  'unavailable' => '数字人形象服务未就绪',
-                                  _ => '使用默认形象',
-                                }}${switch (profile['clone_state']) {
+                                '${profile['has_source_video'] == true ? switch (avatarTaskStates['${profile['id']}'] ?? 'idle') {
+                                        'completed' => 'LiveTalking 人物已就绪 · ',
+                                        'running' || 'pending' => '正在生成 LiveTalking 人物 · ${avatarTaskProgress['${profile['id']}'] ?? 0}% · ',
+                                        'failed' => 'LiveTalking 生成失败 · ',
+                                        _ => '已上传人物视频 · ',
+                                      } : switch (profile['avatar_state']) {
+                                        'ready' => '数字人形象已就绪',
+                                        'pending' => '正在准备数字人画面',
+                                        'failed' => '数字人形象生成失败，可重试',
+                                        'unavailable' => '数字人形象服务未就绪',
+                                        _ => '使用默认形象',
+                                      }}${switch (profile['clone_state']) {
                                   'ready' => ' · 复刻声音已就绪',
                                   'pending' => ' · 正在复刻声音',
                                   'failed' => ' · 声音复刻未通过',
                                   _ => '',
-                                }}${profile['mouth_ready'] == true ? ' · 说话状态已生成' : ''}',
+                                }}',
                               ),
                               trailing: PopupMenuButton<String>(
                                 onSelected: (value) => value == 'memory'
@@ -584,15 +611,43 @@ class _CompanionPageState extends State<CompanionPage> {
                                   ),
                                 ),
                               ),
-                            if (profile['has_source_video'] == true &&
-                                profile['digital_human_state'] == 'failed' &&
-                                capabilities?['digital_human_ready'] == true)
+                            if (profile['has_source_video'] == true)
                               Align(
                                 alignment: Alignment.centerRight,
-                                child: TextButton.icon(
-                                  onPressed: () => _retryDigitalHuman(profile),
-                                  icon: const Icon(Icons.refresh_rounded),
-                                  label: const Text('重新处理数字人视频'),
+                                child: Wrap(
+                                  spacing: 8,
+                                  children: [
+                                    TextButton.icon(
+                                      onPressed: () =>
+                                          _previewPersonVideo(profile),
+                                      icon: const Icon(
+                                        Icons.play_circle_outline,
+                                      ),
+                                      label: const Text('预览视频'),
+                                    ),
+                                    TextButton.icon(
+                                      onPressed:
+                                          avatarTaskStates['${profile['id']}'] ==
+                                              'running'
+                                          ? null
+                                          : () => _prepareLiveTalkingAvatar(
+                                              profile,
+                                              force:
+                                                  avatarTaskStates['${profile['id']}'] ==
+                                                  'completed',
+                                            ),
+                                      icon: const Icon(Icons.refresh_rounded),
+                                      label: Text(
+                                        switch (avatarTaskStates['${profile['id']}'] ??
+                                            'idle') {
+                                          'completed' => '重新生成',
+                                          'running' => '生成中…',
+                                          'failed' => '重试生成',
+                                          _ => '生成真人数字人',
+                                        },
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             Align(
@@ -774,12 +829,22 @@ class _CreateCompanionProfileSheetState
       if (mounted) setState(() => error = '请选择 M4A、MP3 或 WAV 声音文件');
       return;
     }
-    if (mounted) setState(() { audioPath = path; error = null; });
+    if (mounted) {
+      setState(() {
+        audioPath = path;
+        error = null;
+      });
+    }
   }
 
   Future<void> _pickPhoto() async {
     final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
-    if (picked != null) setState(() { photoPath = picked.path; error = null; });
+    if (picked != null) {
+      setState(() {
+        photoPath = picked.path;
+        error = null;
+      });
+    }
   }
 
   Future<void> _pickAvatarVideo() async {
@@ -793,7 +858,12 @@ class _CreateCompanionProfileSheetState
       if (mounted) setState(() => error = '请选择 MP4 或 MOV 格式的正面人物视频');
       return;
     }
-    if (mounted) setState(() { avatarVideoPath = picked.path; error = null; });
+    if (mounted) {
+      setState(() {
+        avatarVideoPath = picked.path;
+        error = null;
+      });
+    }
   }
 
   Future<void> _recordVideoWithPrompt(String speech, String motion) async {
@@ -808,7 +878,10 @@ class _CreateCompanionProfileSheetState
         ),
       );
       if (path != null && mounted) {
-        setState(() { avatarVideoPath = path; error = null; });
+        setState(() {
+          avatarVideoPath = path;
+          error = null;
+        });
       }
     } catch (exception) {
       if (mounted) setState(() => error = '无法打开应用内录影界面：$exception');
@@ -822,43 +895,72 @@ class _CreateCompanionProfileSheetState
     String? recordedPath;
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => StatefulBuilder(builder: (context, update) => AlertDialog(
-        title: const Text('录制声音样本'),
-        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('请用自然语气读完这段话，建议 10–20 秒：'),
-          const SizedBox(height: 10),
-          SelectableText('“$phrase”', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 12),
-          Text(isRecording ? '正在录音…完成后点「结束并使用」' : '录音仅用于创建你授权的专属音色。'),
-        ]),
-        actions: [
-          TextButton(onPressed: isRecording ? null : () => Navigator.pop(dialogContext), child: const Text('取消')),
-          FilledButton.icon(
-            onPressed: () async {
-              try {
-                if (!isRecording) {
-                  await sampleRecorder.start();
-                  update(() => isRecording = true);
-                } else {
-                  recordedPath = await sampleRecorder.stop();
-                  didSave = true;
-                  update(() => isRecording = false);
-                  if (mounted) setState(() { audioPath = recordedPath; error = null; });
-                  if (dialogContext.mounted) Navigator.pop(dialogContext);
-                }
-              } catch (e) {
-                update(() => isRecording = false);
-                if (dialogContext.mounted) ScaffoldMessenger.of(dialogContext).showSnackBar(SnackBar(content: Text(BackendService.explain(e))));
-              }
-            },
-            icon: Icon(isRecording ? Icons.stop_circle_outlined : Icons.mic_none_rounded),
-            label: Text(isRecording ? '结束并使用' : '开始录音'),
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('录制声音样本'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('请用自然语气读完这段话，建议 10–20 秒：'),
+              const SizedBox(height: 10),
+              SelectableText(
+                '“$phrase”',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 12),
+              Text(isRecording ? '正在录音…完成后点「结束并使用」' : '录音仅用于创建你授权的专属音色。'),
+            ],
           ),
-        ],
-      )),
+          actions: [
+            TextButton(
+              onPressed: isRecording
+                  ? null
+                  : () => Navigator.pop(dialogContext),
+              child: const Text('取消'),
+            ),
+            FilledButton.icon(
+              onPressed: () async {
+                try {
+                  if (!isRecording) {
+                    await sampleRecorder.start();
+                    update(() => isRecording = true);
+                  } else {
+                    recordedPath = await sampleRecorder.stop();
+                    didSave = true;
+                    update(() => isRecording = false);
+                    if (mounted) {
+                      setState(() {
+                        audioPath = recordedPath;
+                        error = null;
+                      });
+                    }
+                    if (dialogContext.mounted) Navigator.pop(dialogContext);
+                  }
+                } catch (e) {
+                  update(() => isRecording = false);
+                  if (dialogContext.mounted) {
+                    ScaffoldMessenger.of(dialogContext).showSnackBar(
+                      SnackBar(content: Text(BackendService.explain(e))),
+                    );
+                  }
+                }
+              },
+              icon: Icon(
+                isRecording
+                    ? Icons.stop_circle_outlined
+                    : Icons.mic_none_rounded,
+              ),
+              label: Text(isRecording ? '结束并使用' : '开始录音'),
+            ),
+          ],
+        ),
+      ),
     );
     if (isRecording && !didSave) {
-      try { await sampleRecorder.stop(); } catch (_) {}
+      try {
+        await sampleRecorder.stop();
+      } catch (_) {}
     }
   }
 
@@ -868,14 +970,29 @@ class _CreateCompanionProfileSheetState
     final options = switch (kind) {
       'video' => <(String, IconData, Future<void> Function())>[
         ('从相册选视频', Icons.video_library_outlined, _pickAvatarVideo),
-        ('跟着台词录视频', Icons.videocam_outlined, () => _recordVideoWithPrompt(speechPrompt, motionPrompt)),
+        (
+          '跟着台词录视频',
+          Icons.videocam_outlined,
+          () => _recordVideoWithPrompt(speechPrompt, motionPrompt),
+        ),
       ],
       'photo' => <(String, IconData, Future<void> Function())>[
         ('从相册选照片', Icons.photo_library_outlined, _pickPhoto),
-        ('现在拍一张照片', Icons.photo_camera_outlined, () async {
-          final picked = await ImagePicker().pickImage(source: ImageSource.camera);
-          if (picked != null && mounted) setState(() { photoPath = picked.path; error = null; });
-        }),
+        (
+          '现在拍一张照片',
+          Icons.photo_camera_outlined,
+          () async {
+            final picked = await ImagePicker().pickImage(
+              source: ImageSource.camera,
+            );
+            if (picked != null && mounted) {
+              setState(() {
+                photoPath = picked.path;
+                error = null;
+              });
+            }
+          },
+        ),
       ],
       _ => <(String, IconData, Future<void> Function())>[
         ('浏览手机音频文件', Icons.folder_open_outlined, _pickAudio),
@@ -885,35 +1002,57 @@ class _CreateCompanionProfileSheetState
     await showModalBottomSheet<void>(
       context: context,
       useSafeArea: true,
-      builder: (sheetContext) => StatefulBuilder(builder: (sheetContext, updateSheet) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(switch (kind) { 'video' => '添加人物视频', 'photo' => '添加人物照片', _ => '添加声音样本' }, style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 8),
-          Text(switch (kind) {
-            'video' => '视频用来提供人物外观、头部动作并驱动口型；视频里的声音不用于克隆，请另传声音样本。建议单人正脸、5–30 秒。',
-            'photo' => '照片只作为人物封面和外观参考，不含声音或动作。',
-            _ => '音频只用于克隆说话音色，不会生成视频或动作。请选择 10–20 秒清晰人声。',
-          }),
-          const SizedBox(height: 12),
-          for (final option in options)
-            ListTile(leading: Icon(option.$2), title: Text(option.$1), onTap: () async {
-              Navigator.pop(sheetContext);
-              await option.$3();
-            }),
-          if (kind == 'video' || kind == 'audio') ...[
-            const SizedBox(height: 8),
-            Text(kind == 'video'
-                ? '试拍台词：$speechPrompt\n动作提示：$motionPrompt'
-                : '录制时可以读：$speechPrompt', style: Theme.of(context).textTheme.bodyMedium),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(onPressed: () => updateSheet(() {
-              speechPrompt = _randomLine(_speechPrompts);
-              motionPrompt = _randomLine(_motionPrompts);
-            }), icon: const Icon(Icons.shuffle), label: Text(kind == 'video' ? '换一组台词和动作' : '换一段台词')),
-          ],
-        ]),
-      )),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, updateSheet) => Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(switch (kind) {
+                'video' => '添加人物视频',
+                'photo' => '添加人物照片',
+                _ => '添加声音样本',
+              }, style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 8),
+              Text(switch (kind) {
+                'video' =>
+                  '视频用来提供人物外观、头部动作并驱动口型；视频里的声音不用于克隆，请另传声音样本。建议单人正脸、5–30 秒。',
+                'photo' => '照片只作为人物封面和外观参考，不含声音或动作。',
+                _ => '音频只用于克隆说话音色，不会生成视频或动作。请选择 10–20 秒清晰人声。',
+              }),
+              const SizedBox(height: 12),
+              for (final option in options)
+                ListTile(
+                  leading: Icon(option.$2),
+                  title: Text(option.$1),
+                  onTap: () async {
+                    Navigator.pop(sheetContext);
+                    await option.$3();
+                  },
+                ),
+              if (kind == 'video' || kind == 'audio') ...[
+                const SizedBox(height: 8),
+                Text(
+                  kind == 'video'
+                      ? '试拍台词：$speechPrompt\n动作提示：$motionPrompt'
+                      : '录制时可以读：$speechPrompt',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () => updateSheet(() {
+                    speechPrompt = _randomLine(_speechPrompts);
+                    motionPrompt = _randomLine(_motionPrompts);
+                  }),
+                  icon: const Icon(Icons.shuffle),
+                  label: Text(kind == 'video' ? '换一组台词和动作' : '换一段台词'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -930,7 +1069,8 @@ class _CreateCompanionProfileSheetState
     '先微笑，再轻轻歪头，慢慢点头，最后回到正面自然说话。',
   ];
 
-  String _randomLine(List<String> lines) => lines[DateTime.now().millisecondsSinceEpoch % lines.length];
+  String _randomLine(List<String> lines) =>
+      lines[DateTime.now().millisecondsSinceEpoch % lines.length];
 
   Future<void> _save() async {
     if (name.text.trim().isEmpty) {
@@ -1025,37 +1165,50 @@ class _CreateCompanionProfileSheetState
               ),
               const SizedBox(height: 8),
               if (audioPath == null) ...[
-              const Text('预设声音'),
-              const SizedBox(height: 7),
-              DropdownButtonFormField<String>(
-                initialValue: voice,
-                decoration: const InputDecoration(
-                  labelText: null,
-                  contentPadding: EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 17,
-                  ),
-                ),
-                items: [
-                  for (final v in voices)
-                    DropdownMenuItem(
-                      value: v['id'] as String,
-                      child: Text(v['name'] as String),
+                const Text('预设声音'),
+                const SizedBox(height: 7),
+                DropdownButtonFormField<String>(
+                  initialValue: voice,
+                  decoration: const InputDecoration(
+                    labelText: null,
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 17,
                     ),
-                ],
-                onChanged: (value) => setState(() => voice = value ?? voice),
-              ),
+                  ),
+                  items: [
+                    for (final v in voices)
+                      DropdownMenuItem(
+                        value: v['id'] as String,
+                        child: Text(v['name'] as String),
+                      ),
+                  ],
+                  onChanged: (value) => setState(() => voice = value ?? voice),
+                ),
               ] else ...[
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(color: Theme.of(context).colorScheme.secondaryContainer, borderRadius: BorderRadius.circular(14)),
-                child: Row(children: [
-                  const Icon(Icons.record_voice_over_outlined),
-                  const SizedBox(width: 10),
-                  Expanded(child: Text('已选择声音样本：${p.basename(audioPath!)}\n将使用样本音色，预设声音已隐藏。')),
-                  IconButton(tooltip: '移除声音样本', onPressed: () => setState(() => audioPath = null), icon: const Icon(Icons.close)),
-                ]),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.record_voice_over_outlined),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '已选择声音样本：${p.basename(audioPath!)}\n将使用样本音色，预设声音已隐藏。',
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '移除声音样本',
+                        onPressed: () => setState(() => audioPath = null),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
                 ),
               ],
               const SizedBox(height: 12),
@@ -1095,14 +1248,27 @@ class _CreateCompanionProfileSheetState
                 Card(
                   child: Padding(
                     padding: const EdgeInsets.all(12),
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      const Text('试拍台词与动作提示', style: TextStyle(fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 6),
-                      Text(_randomLine(_speechPrompts)),
-                      const SizedBox(height: 6),
-                      Text(_randomLine(_motionPrompts)),
-                      Align(alignment: Alignment.centerRight, child: TextButton.icon(onPressed: () => setState(() {}), icon: const Icon(Icons.shuffle), label: const Text('换一组'))),
-                    ]),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          '试拍台词与动作提示',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(_randomLine(_speechPrompts)),
+                        const SizedBox(height: 6),
+                        Text(_randomLine(_motionPrompts)),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton.icon(
+                            onPressed: () => setState(() {}),
+                            icon: const Icon(Icons.shuffle),
+                            label: const Text('换一组'),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               const Text(
@@ -1228,9 +1394,9 @@ class _PromptedPortraitRecorderState extends State<PromptedPortraitRecorder> {
         return;
       }
       if (elapsed.elapsed < const Duration(seconds: 5)) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('为保证人物预处理效果，请至少录制 5 秒')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('为保证人物预处理效果，请至少录制 5 秒')));
         return;
       }
       await _stopAndReturn();
@@ -1274,7 +1440,10 @@ class _PromptedPortraitRecorderState extends State<PromptedPortraitRecorder> {
             Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
-                child: Text(error ?? '摄像头不可用', style: const TextStyle(color: Colors.white)),
+                child: Text(
+                  error ?? '摄像头不可用',
+                  style: const TextStyle(color: Colors.white),
+                ),
               ),
             ),
           SafeArea(
@@ -1284,14 +1453,20 @@ class _PromptedPortraitRecorderState extends State<PromptedPortraitRecorder> {
                 Row(
                   children: [
                     IconButton(
-                      onPressed: recording ? null : () => Navigator.pop(context),
+                      onPressed: recording
+                          ? null
+                          : () => Navigator.pop(context),
                       color: Colors.white,
                       icon: const Icon(Icons.close),
                     ),
                     const Expanded(
                       child: Text(
                         '人物试拍 · 看着台词录',
-                        style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w600),
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                     if (recording)
@@ -1299,7 +1474,10 @@ class _PromptedPortraitRecorderState extends State<PromptedPortraitRecorder> {
                         padding: const EdgeInsets.only(right: 18),
                         child: Text(
                           '● $_elapsedLabel',
-                          style: const TextStyle(color: Colors.redAccent, fontSize: 16),
+                          style: const TextStyle(
+                            color: Colors.redAccent,
+                            fontSize: 16,
+                          ),
                         ),
                       ),
                   ],
@@ -1311,21 +1489,52 @@ class _PromptedPortraitRecorderState extends State<PromptedPortraitRecorder> {
                   decoration: BoxDecoration(
                     color: const Color(0xE8202A39),
                     borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: Colors.white.withValues(alpha: .18)),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: .18),
+                    ),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text('试拍台词', style: TextStyle(color: Color(0xFF8DE3D7), fontWeight: FontWeight.bold)),
+                      const Text(
+                        '试拍台词',
+                        style: TextStyle(
+                          color: Color(0xFF8DE3D7),
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                       const SizedBox(height: 6),
-                      Text(widget.speechPrompt, style: const TextStyle(color: Colors.white, fontSize: 19, height: 1.4)),
+                      Text(
+                        widget.speechPrompt,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 19,
+                          height: 1.4,
+                        ),
+                      ),
                       const SizedBox(height: 12),
-                      const Text('动作提示', style: TextStyle(color: Color(0xFF8DE3D7), fontWeight: FontWeight.bold)),
+                      const Text(
+                        '动作提示',
+                        style: TextStyle(
+                          color: Color(0xFF8DE3D7),
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                       const SizedBox(height: 6),
-                      Text(widget.motionPrompt, style: const TextStyle(color: Colors.white, fontSize: 16, height: 1.35)),
+                      Text(
+                        widget.motionPrompt,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          height: 1.35,
+                        ),
+                      ),
                       const SizedBox(height: 8),
-                      const Text('保持正脸和上半身在画面里，录制 5–30 秒。视频声音不会用于音色克隆。', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                      const Text(
+                        '保持正脸和上半身在画面里，录制 5–30 秒。视频声音不会用于音色克隆。',
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
                     ],
                   ),
                 ),
@@ -1333,12 +1542,23 @@ class _PromptedPortraitRecorderState extends State<PromptedPortraitRecorder> {
                   padding: const EdgeInsets.only(bottom: 28, top: 4),
                   child: Center(
                     child: FilledButton.icon(
-                      onPressed: controller?.value.isInitialized == true ? _toggleRecording : null,
+                      onPressed: controller?.value.isInitialized == true
+                          ? _toggleRecording
+                          : null,
                       style: FilledButton.styleFrom(
-                        backgroundColor: recording ? Colors.redAccent : const Color(0xFF1C7893),
-                        padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 14),
+                        backgroundColor: recording
+                            ? Colors.redAccent
+                            : const Color(0xFF1C7893),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 26,
+                          vertical: 14,
+                        ),
                       ),
-                      icon: Icon(recording ? Icons.stop_circle_outlined : Icons.fiber_manual_record),
+                      icon: Icon(
+                        recording
+                            ? Icons.stop_circle_outlined
+                            : Icons.fiber_manual_record,
+                      ),
                       label: Text(recording ? '停止并使用' : '开始录制'),
                     ),
                   ),

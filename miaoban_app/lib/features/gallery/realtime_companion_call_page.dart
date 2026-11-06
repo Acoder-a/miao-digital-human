@@ -1,10 +1,7 @@
-import '../../services/digital_human_controller.dart';
-
 import 'dart:async';
 import 'dart:io';
 
 import 'package:audio_session/audio_session.dart';
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
@@ -17,11 +14,9 @@ import '../../app/app_controller.dart';
 import '../../services/backend_service.dart';
 import '../../services/companion_realtime_service.dart';
 import '../../services/face_emotion_vision.dart';
-import '../../services/local_avatar_runtime.dart';
 import '../../services/livetalking_client.dart';
 import '../../services/screen_awake.dart';
 import 'digital_human_call_view.dart';
-import 'verdure_call_carrier.dart';
 import 'speech_envelope.dart';
 
 class RealtimeCompanionCallPage extends StatefulWidget {
@@ -73,7 +68,6 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
   double speechEnergy = 0;
   double inputEnergy = 0;
   int playbackGeneration = 0;
-  final digitalHuman = DigitalHumanController();
   AudioSession? audioSession;
   late final FaceEmotionVision faceVision = FaceEmotionVision(
     onEmotion: _onFaceEmotion,
@@ -83,14 +77,9 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
   String faceStatus = '正在开启本地表情辅助…';
   bool faceVisionEnabled = true;
   bool? agentVisionAvailable;
-  LocalAvatarRuntime? localAvatarRuntime;
   LiveTalkingClient? liveTalking;
   RTCVideoRenderer? liveTalkingRenderer;
   StreamSubscription<RTCVideoRenderer?>? liveTalkingRendererSubscription;
-  File? localAvatarVideo;
-  StreamSubscription<Uint8List>? localAnimationSubscription;
-  bool localAvatarReady = false;
-  List<Uint8List> localIdleFrames = const [];
   Offset miniCameraPosition = const Offset(18, 270);
 
   @override
@@ -104,14 +93,15 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final paused = state != AppLifecycleState.resumed;
-    if (paused && digitalHuman.ready) {
+    if (paused) {
       playbackGeneration++;
+      unawaited(player.stop());
+      unawaited(liveTalking?.interrupt());
       realtime?.setPlaybackActive(false);
       realtime?.finishGreeting();
       realtime?.resumeListening();
       if (mounted) setState(() => callState = 'listening');
     }
-    unawaited(digitalHuman.pause(paused));
   }
 
   String get stateLabel => switch (callState) {
@@ -191,27 +181,6 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
         // 通过 `adb reverse tcp:8010 tcp:8010` 使用，不依赖手机与电脑同一 Wi-Fi。
         'http://127.0.0.1:8010',
       };
-      final localSource = widget.profileId == 'miaoban'
-          ? null
-          : await LocalAvatarRuntime.savedVideo(widget.profileId);
-      if (!mounted) return;
-      if (!kPreferHostedAvatar &&
-          liveTalkingEndpoints.isEmpty &&
-          widget.profileId != 'miaoban' &&
-          (selected['has_source_video'] == true || localSource != null)) {
-        final experimental =
-            kDefaultLocalAvatarEngine == 'flashhead' ||
-            AppScope.of(context).prefs.getString('avatar_runtime_engine') ==
-                'flashhead';
-        if (experimental) {
-          setState(() => callState = 'avatarGenerating');
-          // 先完成人物装载，再让问候语进入通话，避免首次问候只有静态照片。
-          await _prepareLocalAvatar(connection);
-          if (!mounted) return;
-        } else {
-          unawaited(_prepareLocalAvatar(connection));
-        }
-      }
       if (widget.profileId != 'miaoban' &&
           selected['has_source_video'] == true) {
         Object? liveTalkingError;
@@ -219,39 +188,29 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
           final client = LiveTalkingClient(endpoint);
           try {
             await client.checkReachable();
-            // A prepared avatar can survive LiveTalking restarts, whereas
-            // /api/avatar/tasks is an in-memory job list. Try the avatar
-            // directly first; only upload/reprocess if loading fails.
-            try {
-              await client.connect(profileId: widget.profileId);
-            } catch (_) {
-              await client.disconnect();
-              var sourceVideo = await LocalAvatarRuntime.savedVideo(
-                widget.profileId,
+            var sourceVideo = await LiveTalkingClient.savedVideo(
+              widget.profileId,
+            );
+            if (sourceVideo == null ||
+                !await sourceVideo.exists() ||
+                await sourceVideo.length() < 1024) {
+              final temp = await getTemporaryDirectory();
+              sourceVideo = File(
+                p.join(
+                  temp.path,
+                  'miaoban-livetalking-${widget.profileId}.mp4',
+                ),
               );
-              if (sourceVideo == null ||
-                  !await sourceVideo.exists() ||
-                  await sourceVideo.length() < 1024) {
-                final temp = await getTemporaryDirectory();
-                sourceVideo = File(
-                  p.join(
-                    temp.path,
-                    'miaoban-livetalking-${widget.profileId}.mp4',
-                  ),
-                );
-                await connection.downloadCompanionVideo(
-                  widget.profileId,
-                  sourceVideo.path,
-                );
-              }
+              await connection.downloadCompanionVideo(
+                widget.profileId,
+                sourceVideo.path,
+              );
+            }
+            if (!await client.isAvatarReady(widget.profileId)) {
               if (mounted) setState(() => callState = 'avatarGenerating');
               await client.prepareAvatar(widget.profileId, sourceVideo);
-              if (!mounted) {
-                await client.dispose();
-                return;
-              }
-              await client.connect(profileId: widget.profileId);
             }
+            await client.connect(profileId: widget.profileId);
             if (!mounted) {
               await client.dispose();
               return;
@@ -289,10 +248,7 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
         }
       });
       portraitRefresh = Timer.periodic(const Duration(seconds: 6), (_) {
-        if (mounted &&
-            (profile?['avatar_state'] == 'pending' ||
-                (profile?['avatar_state'] == 'ready' &&
-                    profile?['mouth_ready'] != true))) {
+        if (mounted && profile?['avatar_state'] == 'pending') {
           unawaited(_refreshPortrait());
         }
       });
@@ -303,166 +259,6 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
         error = BackendService.explain(exception);
       });
     }
-  }
-
-  /// 本机推理只负责视频驱动；对话、识别和语音仍由现有喵伴服务处理。
-  Future<void> _prepareLocalAvatar(BackendService connection) async {
-    final prefs = AppScope.of(context).prefs;
-    final savedEndpoint =
-        prefs.getString('avatar_runtime_endpoint')?.trim() ?? '';
-    final requestedEngine =
-        kDefaultLocalAvatarEngine == 'flashhead' ||
-            prefs.getString('avatar_runtime_engine') == 'flashhead'
-        ? 'flashhead'
-        : 'musetalk';
-    final savedToken = prefs.getString('avatar_runtime_token')?.trim() ?? '';
-    final token = kDefaultLocalAvatarToken.isNotEmpty
-        ? kDefaultLocalAvatarToken
-        : savedToken;
-    final discoveredEndpoint = await LocalAvatarRuntime.discoverEndpoint();
-    if (!mounted) return;
-    final candidates = <String>{
-      if (savedEndpoint.isNotEmpty) savedEndpoint,
-      if (kDefaultLocalAvatarUrl.isNotEmpty) kDefaultLocalAvatarUrl,
-    };
-    if (discoveredEndpoint != null) candidates.add(discoveredEndpoint);
-    if (candidates.isEmpty || token.isEmpty) {
-      if (mounted) {
-        setState(() => error = '未找到电脑端数字人服务，请确认电脑服务已经启动且手机连接同一 Wi-Fi');
-      }
-      return;
-    }
-    String? endpoint;
-    Object? connectionError;
-    // 保存地址和 APK 内的地址都可能因换 Wi-Fi 而过期，逐一探测再选服务。
-    for (final candidate in candidates) {
-      final uri = Uri.tryParse(candidate);
-      if (uri == null || !uri.hasAuthority) continue;
-      final probe = LocalAvatarRuntime(endpoint: candidate, token: token);
-      try {
-        await probe.check(timeout: const Duration(seconds: 4));
-        endpoint = candidate;
-        break;
-      } catch (exception) {
-        connectionError = exception;
-      } finally {
-        probe.close();
-      }
-    }
-    if (!mounted) return;
-    if (endpoint == null) {
-      setState(
-        () => error =
-            '电脑端数字人服务不可达。请确认手机与电脑在同一 Wi-Fi，'
-            '然后在“设备与设置”更新电脑地址。${connectionError == null ? '' : ' ${BackendService.explain(connectionError)}'}',
-      );
-      return;
-    }
-    final runtime = LocalAvatarRuntime(
-      endpoint: endpoint,
-      token: token,
-      engine: requestedEngine,
-    );
-    localAvatarRuntime?.close();
-    localAvatarRuntime = runtime;
-    try {
-      final temp = await getTemporaryDirectory();
-      final video =
-          await LocalAvatarRuntime.savedVideo(widget.profileId) ??
-          File(p.join(temp.path, 'miaoban-avatar-${widget.profileId}.mp4'));
-      if (!await video.exists() || await video.length() < 1024) {
-        try {
-          await connection.downloadCompanionVideo(widget.profileId, video.path);
-        } on DioException catch (exception) {
-          if (exception.response?.statusCode == 404) {
-            throw StateError('服务器没有这段人物源视频。请重新上传该人物视频，再发起数字人通话。');
-          }
-          rethrow;
-        }
-      }
-      if (!mounted || localAvatarRuntime != runtime) return;
-      localAvatarVideo = video;
-      await runtime.check();
-      if (!await runtime.isPrepared(widget.profileId)) {
-        await runtime.prepare(widget.profileId, video);
-      }
-      if (mounted && localAvatarRuntime == runtime) {
-        setState(() {
-          localAvatarReady = true;
-          error = null;
-        });
-        unawaited(_startLocalIdle(runtime));
-      }
-    } catch (exception) {
-      if (requestedEngine == 'flashhead' && localAvatarVideo != null) {
-        // 试验引擎模型未就绪或显存不足时，本轮仍用原数字人画面继续通话。
-        final fallback = LocalAvatarRuntime(endpoint: endpoint, token: token);
-        try {
-          await fallback.check();
-          if (!await fallback.isPrepared(widget.profileId)) {
-            await fallback.prepare(widget.profileId, localAvatarVideo!);
-          }
-          if (!mounted) return;
-          localAvatarRuntime?.close();
-          localAvatarRuntime = fallback;
-          setState(() {
-            localAvatarReady = true;
-            error =
-                'FlashHead 暂未运行，已切回原数字人画面：'
-                '${BackendService.explain(exception)}';
-          });
-          unawaited(_startLocalIdle(fallback));
-          return;
-        } catch (_) {
-          fallback.close();
-        }
-      }
-      if (mounted && localAvatarRuntime == runtime) {
-        setState(() {
-          localAvatarReady = false;
-          final detail = BackendService.explain(exception);
-          final friendly = exception is TimeoutException
-              ? '连接电脑端数字人服务超时。请确认电脑端服务已启动、'
-                    '手机与电脑在同一 Wi-Fi，且“设备与设置”里的数字人服务地址是电脑当前 IP。'
-              : detail;
-          error = '人物视频已上传，但本机数字人尚未就绪：$friendly';
-        });
-      }
-    }
-  }
-
-  Future<void> _startLocalIdle(LocalAvatarRuntime runtime) async {
-    try {
-      final frames = await runtime.idleFrames(widget.profileId).toList();
-      if (!mounted || localAvatarRuntime != runtime || frames.isEmpty) return;
-      localIdleFrames = frames;
-      _restoreIdleFrame();
-    } catch (_) {
-      // 待机动作失败不阻止实时对话与本轮口型播放。
-    }
-  }
-
-  void _restoreIdleFrame() {
-    if (localAvatarReady && localIdleFrames.isNotEmpty) {
-      digitalHuman.pushServerFrame(localIdleFrames.first);
-    } else {
-      digitalHuman.clearServerFrame();
-    }
-  }
-
-  Future<List<Uint8List>> _loadLocalSpeechFrames(
-    Uint8List wav,
-    int generation,
-  ) async {
-    final runtime = localAvatarRuntime;
-    final video = localAvatarVideo;
-    if (!localAvatarReady || runtime == null || video == null) return const [];
-    final frames = <Uint8List>[];
-    await for (final frame in runtime.animate(widget.profileId, wav)) {
-      if (!mounted || generation != playbackGeneration) break;
-      frames.add(frame);
-    }
-    return frames;
   }
 
   Future<void> _startFaceVision() async {
@@ -574,7 +370,7 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
       if (event.begin) {
         // 系统来电或其他应用抢占音频焦点，与本应用播放 TTS 区分处理。
         playbackGeneration++;
-        unawaited(digitalHuman.cancel());
+        unawaited(liveTalking?.interrupt());
         unawaited(player.stop());
         realtime?.setMuted(true);
         realtime?.interrupt();
@@ -601,7 +397,6 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
       case 'visual_ready':
         setState(() => faceStatus = 'AI 已收到当前画面 · 仅用于本轮回应');
       case 'greeting':
-        _restoreIdleFrame();
         final animation = event.data['emotion'];
         setState(() {
           assistantCaption = '${event.data['text'] ?? '你好呀，我是喵伴。'}';
@@ -625,16 +420,14 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
           setState(() => inputEnergy = level.toDouble());
         }
       case 'speech_started':
-        unawaited(localAnimationSubscription?.cancel());
         realtime?.setPlaybackActive(false);
-        _restoreIdleFrame();
         pendingExpression = null;
         turnTimeout?.cancel();
         expressionTimer?.cancel();
         expressionTimer = null;
         playbackGeneration++;
         unawaited(player.stop());
-        unawaited(digitalHuman.cancel());
+        unawaited(liveTalking?.interrupt());
         _stopSpeechAnimation();
         setState(() {
           callState = 'listening';
@@ -653,17 +446,13 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
         setState(() => userCaption = '${event.data['text'] ?? ''}');
       case 'interrupt':
         unawaited(liveTalking?.interrupt());
-        unawaited(localAnimationSubscription?.cancel());
         realtime?.setPlaybackActive(false);
-        _restoreIdleFrame();
         pendingExpression = null;
         playbackGeneration++;
         unawaited(player.stop());
-        unawaited(digitalHuman.cancel());
         _stopSpeechAnimation();
       case 'turn':
         turnTimeout?.cancel();
-        _restoreIdleFrame();
         final turn = Map<String, dynamic>.from(event.data)..remove('type');
         final animation = turn['emotion'];
         setState(() {
@@ -680,9 +469,7 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
       case 'audio':
         if (event.audio != null) unawaited(_playAudio(event.audio!));
       case 'avatar_frame':
-        if (liveTalking == null && event.videoFrame != null) {
-          digitalHuman.pushServerFrame(event.videoFrame!);
-        }
+      // LiveTalking is the only digital-human video renderer.
       case 'voice_changed':
         setState(() {
           selectedVoice = '${event.data['voice'] ?? selectedVoice}';
@@ -746,13 +533,9 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
   Future<void> _playAudio(Uint8List bytes) async {
     // 使用服务端返回的语音数据驱动播放及形象动作。
     final generation = ++playbackGeneration;
-    final path = p.join(
-      (await getTemporaryDirectory()).path,
-      'companion_realtime_${DateTime.now().microsecondsSinceEpoch}.wav',
-    );
+    String? path;
     try {
       bytes = SpeechEnvelope.playableWav(bytes);
-      await File(path).writeAsBytes(bytes, flush: true);
       if (!mounted || generation != playbackGeneration) return;
       final liveClient = liveTalking;
       if (liveClient != null) {
@@ -762,8 +545,13 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
         pendingExpression = null;
         if (animation != null) _playExpression(animation);
         try {
-          await liveClient.queueAudioAndWait(bytes);
-          if (!mounted || generation != playbackGeneration) return;
+          final completed = await liveClient.queueAudioAndWait(
+            bytes,
+            isCancelled: () => !mounted || generation != playbackGeneration,
+          );
+          if (!completed || !mounted || generation != playbackGeneration) {
+            return;
+          }
           realtime?.setPlaybackActive(false);
           realtime?.finishGreeting();
           setState(() {
@@ -782,67 +570,20 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
         }
         return;
       }
-      List<Uint8List> localFrames = const [];
-      if (localAvatarReady && localAvatarRuntime != null) {
-        realtime?.setPlaybackActive(true);
-        setState(() => callState = 'avatarGenerating');
-        try {
-          localFrames = await _loadLocalSpeechFrames(
-            bytes,
-            generation,
-          ).timeout(const Duration(minutes: 3));
-          if (localFrames.isEmpty &&
-              mounted &&
-              generation == playbackGeneration) {
-            setState(() => error = '电脑端没有生成口型帧，本轮先播放语音');
-          }
-        } catch (exception) {
-          if (mounted && generation == playbackGeneration) {
-            setState(
-              () => error = '本机口型驱动失败：${BackendService.explain(exception)}',
-            );
-          }
-        }
-        if (!mounted || generation != playbackGeneration) return;
-      }
+      path = p.join(
+        (await getTemporaryDirectory()).path,
+        'companion_realtime_${DateTime.now().microsecondsSinceEpoch}.wav',
+      );
+      await File(path).writeAsBytes(bytes, flush: true);
       final session = audioSession ?? await AudioSession.instance;
       if (!await session.setActive(true)) {
         throw StateError('手机拒绝了通话音频播放');
-      }
-      if (digitalHuman.ready && localAvatarRuntime == null) {
-        realtime?.setPlaybackActive(true);
-        setState(() => callState = 'speaking');
-        // 原生播放同样要消费服务端动画情绪，否则口型在、表情全丢。
-        final animation = pendingExpression;
-        pendingExpression = null;
-        if (animation != null) _playExpression(animation);
-        final played = await digitalHuman.playWav(bytes);
-        if (!mounted || generation != playbackGeneration) return;
-        if (played) {
-          _stopSpeechAnimation();
-          realtime?.setPlaybackActive(false);
-          realtime?.finishGreeting();
-          expressionTimer?.cancel();
-          expressionTimer = null;
-          setState(() {
-            callState = 'listening';
-            emotion = 'listening';
-          });
-          return;
-        }
-      } else if (digitalHuman.available && localAvatarRuntime == null) {
-        // 素材已就绪但推理引擎仍在加载（首次需解算 240 帧参考特征，通常要几分钟），
-        // 明确告知本轮先用纯语音，避免被误认为数字人坏了。
-        setState(() {
-          error = '数字人引擎准备中，本轮先用纯语音；引擎就绪后说话即有口型';
-        });
       }
       await player.setFilePath(path);
       if (!mounted || generation != playbackGeneration) return;
       realtime?.setPlaybackActive(true);
       speechLevels = SpeechEnvelope.fromWav(bytes);
       speechTicker?.cancel();
-      var lastFrameIndex = -1;
       setState(() {
         callState = 'speaking';
         if (expressionTimer == null) emotion = 'smile';
@@ -854,18 +595,6 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
       final playback = player.play();
       speechTicker = Timer.periodic(const Duration(milliseconds: 40), (_) {
         if (mounted && generation == playbackGeneration && player.playing) {
-          if (localFrames.isNotEmpty) {
-            final elapsed = player.position.inMilliseconds - 120;
-            if (elapsed < 0) return;
-            final index = (elapsed * 25 ~/ 1000).clamp(
-              0,
-              localFrames.length - 1,
-            );
-            if (index != lastFrameIndex) {
-              lastFrameIndex = index;
-              digitalHuman.pushServerFrame(localFrames[index]);
-            }
-          }
           setState(() {
             speechEnergy = SpeechEnvelope.at(speechLevels, player.position);
           });
@@ -873,9 +602,6 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
       });
       await playback;
       if (!mounted || generation != playbackGeneration) return;
-      await localAnimationSubscription?.cancel();
-      localAnimationSubscription = null;
-      _restoreIdleFrame();
       _stopSpeechAnimation();
       realtime?.setPlaybackActive(false);
       realtime?.finishGreeting();
@@ -898,10 +624,12 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
         });
       }
     } finally {
-      try {
-        await File(path).delete();
-      } on FileSystemException {
-        // 临时播放缓存若未及时清除，系统后续仍会回收。
+      if (path != null) {
+        try {
+          await File(path).delete();
+        } on FileSystemException {
+          // 临时播放缓存若未及时清除，系统后续仍会回收。
+        }
       }
     }
   }
@@ -920,8 +648,7 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
       final selected = updated.where((item) => item['id'] == widget.profileId);
       if (mounted &&
           selected.isNotEmpty &&
-          (selected.first['avatar_state'] != profile?['avatar_state'] ||
-              selected.first['mouth_ready'] != profile?['mouth_ready'])) {
+          selected.first['avatar_state'] != profile?['avatar_state']) {
         setState(() => profile = selected.first);
       }
     } catch (_) {
@@ -1035,7 +762,6 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
     if (mounted && value != null && value.isNotEmpty) {
       playbackGeneration++;
       await player.stop();
-      await digitalHuman.cancel();
       await liveTalking?.interrupt();
       _stopSpeechAnimation();
       realtime!.sendText(value);
@@ -1095,7 +821,6 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
     playbackGeneration++;
     try {
       await player.stop();
-      await digitalHuman.cancel();
       await liveTalking?.dispose();
       await realtime?.close();
       if (callId != null) await service?.endCompanionCall(callId!);
@@ -1121,12 +846,9 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
     unawaited(liveTalking?.dispose());
     audioInterruptions?.cancel();
     unawaited(realtime?.close());
-    digitalHuman.dispose();
     unawaited(player.dispose());
     unawaited(ScreenAwake.setEnabled(false));
     unawaited(audioSession?.setActive(false));
-    unawaited(localAnimationSubscription?.cancel());
-    localAvatarRuntime?.close();
     if (callId != null) unawaited(service?.endCompanionCall(callId!));
     input.dispose();
     super.dispose();
@@ -1139,7 +861,6 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
     final clock =
         '${duration.inMinutes.toString().padLeft(2, '0')}:'
         '${duration.inSeconds.remainder(60).toString().padLeft(2, '0')}';
-    final energy = callState == 'speaking' ? speechEnergy : inputEnergy;
     final latestReply = callState == 'thinking' && userCaption != null
         ? '你：$userCaption'
         : assistantCaption;
@@ -1256,27 +977,17 @@ class _RealtimeCompanionCallPageState extends State<RealtimeCompanionCallPage>
                                 child: ClipRRect(
                                   borderRadius: BorderRadius.circular(28),
                                   child: profile != null && service != null
-                                      ? (widget.profileId != 'miaoban' &&
-                                                (profile!['has_photo'] == true ||
-                                                    profile!['has_source_video'] ==
-                                                        true))
-                                            ? DigitalHumanCallView(
-                                                controller: digitalHuman,
-                                                service: service!,
-                                                profile: profile!,
-                                                callState: callState,
-                                                emotion: emotion,
-                                                speechEnergy: energy,
-                                                liveTalkingRenderer:
-                                                    liveTalkingRenderer,
-                                              )
-                                            : VerdureCallCarrier(
-                                                service: service!,
-                                                profile: profile!,
-                                                callState: callState,
-                                                emotion: emotion,
-                                                speechEnergy: energy,
-                                              )
+                                      ? DigitalHumanCallView(
+                                          service: service!,
+                                          profile: profile!,
+                                          liveTalkingRenderer:
+                                              liveTalkingRenderer,
+                                          connecting: callState == 'connecting' ||
+                                              callState == 'avatarGenerating',
+                                          error: liveTalkingRenderer == null
+                                              ? error
+                                              : null,
+                                        )
                                       : const Center(
                                           child: CircularProgressIndicator(
                                             color: Color(0xFF79E7DD),

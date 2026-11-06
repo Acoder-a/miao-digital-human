@@ -134,11 +134,6 @@ class CompanionStore:
             db.execute("UPDATE profiles SET avatar_path=?,avatar_state=?,"
                        "avatar_talking_path=NULL WHERE id=?", (path, state, profile_id))
 
-    def talking_avatar(self, profile_id: str, path: str | None):
-        with self._db() as db:
-            db.execute("UPDATE profiles SET avatar_talking_path=? WHERE id=?",
-                       (path, profile_id))
-
     def clone_status(self, profile_id: str, state: str):
         with self._db() as db:
             db.execute("UPDATE profiles SET clone_state=? WHERE id=?", (state, profile_id))

@@ -119,6 +119,12 @@ def test_person_photo_is_available_while_anime_service_is_unavailable(tmp_path):
         assert portrait.content == photo.getvalue()
         assert client.post(f"/api/v1/companion/profiles/{profile['id']}/avatar/retry",
                            headers=headers).status_code == 503
+        # Deletion must not depend on the obsolete avatar inference service.
+        removed = client.delete(f"/api/v1/companion/profiles/{profile['id']}",
+                                headers=headers)
+        assert removed.status_code == 200, removed.text
+        assert client.get(f"/api/v1/companion/profiles/{profile['id']}/avatar",
+                          headers=headers).status_code == 404
 
 
 def test_companion_avatar_source_video_is_saved_and_removed_with_profile(tmp_path):

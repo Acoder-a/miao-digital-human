@@ -6,7 +6,6 @@ import '../../core/models.dart';
 import '../../core/widgets.dart';
 import '../../services/backend_service.dart';
 import '../../services/device_adapter.dart';
-import '../../services/local_avatar_runtime.dart';
 import '../../services/livetalking_client.dart';
 
 class DevicePage extends StatefulWidget {
@@ -16,33 +15,14 @@ class DevicePage extends StatefulWidget {
 }
 
 class _DevicePageState extends State<DevicePage> {
-  TextEditingController? _avatarRuntimeEndpoint;
-  TextEditingController? _avatarRuntimeToken;
   TextEditingController? _liveTalkingEndpoint;
-  String? _avatarEngine;
-  bool _avatarRuntimeSaved = false;
+  bool _liveTalkingSaved = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final prefs = AppScope.of(context).prefs;
-    final savedEndpoint = prefs.getString('avatar_runtime_endpoint')?.trim();
-    final savedToken = prefs.getString('avatar_runtime_token')?.trim();
     final liveTalkingEndpoint = prefs.getString('livetalking_endpoint')?.trim();
-    _avatarEngine ??= kDefaultLocalAvatarEngine == 'flashhead' ||
-            prefs.getString('avatar_runtime_engine') == 'flashhead'
-        ? 'flashhead'
-        : 'musetalk';
-    _avatarRuntimeEndpoint ??= TextEditingController(
-      text: savedEndpoint?.isNotEmpty == true
-          ? savedEndpoint
-          : kDefaultLocalAvatarUrl,
-    );
-    _avatarRuntimeToken ??= TextEditingController(
-      text: savedToken?.isNotEmpty == true
-          ? savedToken
-          : kDefaultLocalAvatarToken,
-    );
     _liveTalkingEndpoint ??= TextEditingController(
       text: liveTalkingEndpoint ?? kDefaultLiveTalkingEndpoint,
     );
@@ -50,8 +30,6 @@ class _DevicePageState extends State<DevicePage> {
 
   @override
   void dispose() {
-    _avatarRuntimeEndpoint?.dispose();
-    _avatarRuntimeToken?.dispose();
     _liveTalkingEndpoint?.dispose();
     super.dispose();
   }
@@ -243,23 +221,6 @@ class _DevicePageState extends State<DevicePage> {
                     style: TextStyle(fontSize: 13),
                   ),
                   const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    initialValue: _avatarEngine,
-                    decoration: const InputDecoration(
-                      labelText: '通话画面引擎',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: const [
-                      DropdownMenuItem(value: 'musetalk', child: Text('原数字人')),
-                      DropdownMenuItem(
-                        value: 'flashhead', child: Text('FlashHead · 试验'),
-                      ),
-                    ],
-                    onChanged: (value) {
-                      if (value != null) setState(() => _avatarEngine = value);
-                    },
-                  ),
-                  const SizedBox(height: 12),
                   TextField(
                     controller: _liveTalkingEndpoint,
                     keyboardType: TextInputType.url,
@@ -272,80 +233,34 @@ class _DevicePageState extends State<DevicePage> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  TextField(
-                    controller: _avatarRuntimeEndpoint,
-                    keyboardType: TextInputType.url,
-                    autocorrect: false,
-                    decoration: const InputDecoration(
-                      labelText: '视频数字人推理地址',
-                      hintText: 'http://192.168.1.20:18080',
-                      border: OutlineInputBorder(),
-                      prefixIcon: Icon(Icons.face_retouching_natural_outlined),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _avatarRuntimeToken,
-                    obscureText: true,
-                    autocorrect: false,
-                    decoration: const InputDecoration(
-                      labelText: '电脑推理服务令牌',
-                      border: OutlineInputBorder(),
-                      prefixIcon: Icon(Icons.key_outlined),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
                   SizedBox(
                     width: double.infinity,
                     child: FilledButton.icon(
                       onPressed: () async {
-                        final localEndpoint = _avatarRuntimeEndpoint!.text
-                            .trim();
-                        final localUri = Uri.tryParse(localEndpoint);
-                        if (localUri == null ||
-                            !localUri.hasAuthority ||
-                            !{'http', 'https'}.contains(localUri.scheme)) {
-                          toast(
-                            context,
-                            '请输入有效地址，例如 http://192.168.1.20:18080',
-                          );
-                          return;
-                        }
                         final prefs = AppScope.of(context).prefs;
                         final liveEndpoint = _liveTalkingEndpoint!.text.trim();
                         final liveUri = Uri.tryParse(liveEndpoint);
                         if (liveUri == null ||
                             !liveUri.hasAuthority ||
                             !{'http', 'https'}.contains(liveUri.scheme)) {
-                          toast(context, '请输入有效 LiveTalking 地址，例如 http://192.168.1.20:8010');
+                          toast(
+                            context,
+                            '请输入有效 LiveTalking 地址，例如 http://192.168.1.20:8010',
+                          );
                           return;
                         }
                         await prefs.setString(
                           'livetalking_endpoint',
                           liveEndpoint.replaceAll(RegExp(r'/+$'), ''),
                         );
-                        await prefs.setString(
-                          'avatar_runtime_endpoint',
-                          localEndpoint.replaceAll(RegExp(r'/+$'), ''),
-                        );
-                        await prefs.setString(
-                          'avatar_runtime_token',
-                          _avatarRuntimeToken!.text.trim(),
-                        );
-                        await prefs.setString(
-                          'avatar_runtime_engine',
-                          _avatarEngine ?? 'musetalk',
-                        );
-                        if (mounted) setState(() => _avatarRuntimeSaved = true);
+                        if (mounted) setState(() => _liveTalkingSaved = true);
                       },
                       icon: Icon(
-                        _avatarRuntimeSaved
+                        _liveTalkingSaved
                             ? Icons.check_circle_outline
                             : Icons.save_outlined,
                       ),
-                      label: Text(
-                        _avatarRuntimeSaved ? '电脑服务已保存' : '保存电脑数字人服务',
-                      ),
+                      label: Text(_liveTalkingSaved ? '电脑服务已保存' : '保存电脑数字人服务'),
                     ),
                   ),
                 ],

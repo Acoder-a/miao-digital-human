@@ -50,10 +50,6 @@ flutter:
     - assets/verdure_studio/
     - assets/verdure_studio/emotes/
     - assets/verdure_studio/models/verdure-emo-v2/
-    - assets/demo/
-    - assets/demo/NOTICE.md
-    - assets/demo/LICENSE
-    - assets/demo/LICENSING.md
 # FFI is used only by desktop repository tests. Use the host SQLite instead of
 # downloading an unrelated Android FFI binary during the app build.
 hooks:

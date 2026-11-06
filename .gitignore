@@ -19,6 +19,7 @@
 # Generated files and local state
 **/.git/
 **/.dart_tool/
+**/.flutter_tool_state
 **/.gradle/
 **/.idea/
 **/.vscode/

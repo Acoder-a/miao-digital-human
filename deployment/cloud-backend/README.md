@@ -1,7 +1,7 @@
 # 喵伴主后端 · 云端部署手册（CPU 版）
 
 > 范围：**只部署主后端 8000**（对话 / ASR / TTS / 声音克隆）。
-> 数字人 GPU 推理（18080，MuseTalk）**本次不上云**——详见文末「数字人画面怎么办」。
+> LiveTalking/Wav2Lip256 数字人推理由独立 GPU 服务负责，不在此 CPU 容器中运行。
 > 形态：Docker Compose，CPU 云服务器即可，无需显卡。
 
 ---
@@ -82,20 +82,11 @@ sudo nginx -t && sudo systemctl reload nginx
 > 调试期也可暂时让手机直接连 `http://<公网IP>:8000`（需开放 8000 且无证书），
 > 但声音复刻等依赖 `MIAOBAN_PUBLIC_API_ORIGIN` 的功能会不可用。
 
-## 6. 数字人画面怎么办（本次不上云）
+## 6. LiveTalking 数字人服务
 
-主后端只负责对话，数字人口型由独立 GPU 服务（18080）生成。本次选择不上云，因此：
+数字人通话由 App 连接用户自己的 GPU 电脑上运行的 LiveTalking/Wav2Lip256；喵伴主后端仍提供原有 ASR、Agent、记忆和克隆 TTS。源视频从账号鉴权的主后端下载，再交给该用户配置的 LiveTalking 实例生成人物缓存。
 
-- **手机在外网对话**：正常可用（ASR→LLM→TTS），但没有数字人画面（卡片不会显示「就绪」）。
-- **想保留数字人画面**：有两种后续路线——
-  1. **本地电脑继续跑 18080**：把本地电脑的 18080 经内网穿透（frp / ngrok / cloudflared）
-     暴露到公网，再把公网地址填入云端 `MIAOBAN_AVATAR_RUNTIME_URL` + `MIAOBAN_AVATAR_RUNTIME_TOKEN`。
-     主后端（云端）会回连该地址拉口型帧。
-  2. **云端单独部署 GPU 数字人**：另购带显卡的云服务器，用
-     `backend/avatar_runtime/Dockerfile`（已存在的 nvidia/cuda 镜像）部署 18080，
-     再在云端主后端 `.env` 填入该 GPU 服务的地址与令牌。
-
-两种路线都**不需要改主后端代码**，只需配 `.env`。
+本地实验可使用 `tools/start-livetalking.ps1` 与 USB ADB reverse 或局域网连接。LiveTalking 上游 HTTP/WebRTC 接口当前不自带喵伴账号鉴权，**不得把推理端口直接映射到公网或配置无鉴权的公网隧道**。跨公网使用前需增加鉴权反向代理，并配置 WebRTC ICE/TURN 与受控的网络策略；当前项目尚未实现这套公网访问层。
 
 ## 7. 数据与账号
 
