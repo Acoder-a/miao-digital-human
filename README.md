@@ -45,6 +45,14 @@ Flutter Android
                          └─ TaskPlanner → 依赖工作流 → TaskScheduler → 专职 Agent
 ```
 
+### 中文架构图
+
+![多 Agent 架构图](docs/architecture/multi-agent-zh.png)
+
+![MiaoHarness 架构图](docs/architecture/harness-zh.png)
+
+图示为主要流程的概览：部分 Skill 直接执行，旅行 Skill 可再次通过网关调用 MCP；监督 Agent 也可为旧任务入口提供路由提示。具体实现以源码和下方说明为准。
+
 ### Agent 与 Harness
 
 Agent 采用统一执行接口和显式注册，不由模型临时创建。当前角色包括 Supervisor、Media、Comic、Recording、Task、Memory、Expression。Jev/规则决定有限业务路由；对多步骤业务，TaskPlanner 根据任务类型构造受约束的依赖计划，TaskScheduler 按依赖执行、传递前序结果、并行运行互不依赖步骤，并持久化状态、限制并发和执行超时。这属于**路由加工作流编排型 Multi-Agent**，不描述为 Agent 自主协商。
