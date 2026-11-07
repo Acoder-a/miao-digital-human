@@ -15,6 +15,25 @@
 
 ## 技术架构
 
+以下架构图采用 Mermaid，可在 GitHub 直接查看，节点名称与实现保持一致。
+
+```mermaid
+flowchart TD
+    U[用户 / Android App] --> API[FastAPI 业务接口]
+    API --> H[MiaoHarness 运行时]
+    H --> D[Jev 意图识别 / 规则回退]
+    D --> O[AgentOrchestrator 路由分发]
+    O --> G[ToolGateway 权限与调用入口]
+    G --> S[原生 Skill 注册表]
+    G --> M[MCP 客户端 / 百度地图]
+    S --> P[TaskPlanner 固定依赖计划]
+    P --> T[TaskScheduler 调度与状态保存]
+    T --> A[专职 Agent]
+    A --> DB[(SQLite / 账号数据)]
+    A --> AI[模型和媒体服务]
+    U --> V[LiveTalking WebRTC 实验链路]
+```
+
 ```text
 Flutter Android
   ├─ REST/WebSocket → FastAPI 后端 → SQLite（按账号隔离）
@@ -96,3 +115,80 @@ LiveTalking 需要单独的 Python/WSL、FFmpeg、兼容 CUDA 的 NVIDIA GPU、�
 ## 上游与许可
 
 数字人推理使用 LiveTalking 上游项目，代码与模型许可分别遵循上游声明；查看 [`docs/live-talking.md`](docs/live-talking.md) 及第三方声明。上游仓库：[lipku/LiveTalking](https://github.com/lipku/LiveTalking)。本项目只记录接入代码，不包含上游模型权重。
+
+## 详细设计与业务流程
+
+### 主要技术栈
+
+| 层次 | 技术及用途 |
+|---|---|
+| 客户端 | Flutter / Dart、go_router、Dio、SQLite、camera、record、flutter_webrtc |
+| 后端 | Python、FastAPI、Pydantic、asyncio、httpx、SQLite |
+| 模型与媒体 | Qwen 系列文本与图像服务、faster-whisper、Pillow、语音合成服务 |
+| Agent 工程 | 自研 TaskPlanner、TaskScheduler、MiaoHarness、Jev、SkillRegistry、MCP |
+| 数字人 | LiveTalking、Wav2Lip、WebRTC、FFmpeg、CUDA；依赖外部运行环境 |
+
+### 多 Agent 的职责与调度
+
+| Agent | 主要职责 |
+|---|---|
+| Supervisor | 提供监督提示词和路由辅助；监督类不直接调用外部工具 |
+| Media | 校验上传媒体并检查照片信息 |
+| Comic | 图片编辑、动漫化与拼图 |
+| Recording | 录音转写和报告整理 |
+| Task | 提取待办建议，实际创建提醒需确认 |
+| Memory | 检索个人资料并返回来源 |
+| Expression | 将有限任务事件映射为表情展示 |
+
+```mermaid
+flowchart LR
+    R[录音任务] --> T[Recording: 转写]
+    T --> S[Recording: 生成报告]
+    S --> X[Task: 提取待办建议]
+    X --> C[用户确认]
+    I[多张照片] --> M[Media: 逐张检查]
+    M --> E[Comic: 逐张编辑]
+    E --> L[Comic: 汇总拼图]
+    L --> F[Expression: 成功事件]
+```
+
+计划中的每一步包含 Agent ID、动作、输入和依赖；调度器将已完成步骤的结果传递给后续步骤。没有依赖关系的步骤可并发执行，通过信号量限制并发量。任务、步骤状态及消息记录到 SQLite；失败或取消保留状态，重试创建新任务。系统重启时中断任务不会自动重放收费调用。
+
+### Harness、Jev、Skill 与 MCP
+
+MiaoHarness 接收事件，维护会话和事件状态。DecisionProviderManager 使用 Jev 生成结构化路由，响应无效、低置信度或服务不可用时使用本地规则；部分简单寒暄可直接走规则。Jev 只处理有限意图选择，不授权写操作。普通聊天走现有对话处理器；其他路由交给编排器与工具网关。
+
+原生 Skill 声明 ID、输入/输出模型、权限和异步执行函数。注册表校验输入输出，ToolGateway 检查工具来源、白名单和权限，统一返回结果或错误。已注册能力包括 `reminder`、`memory_search`、`meeting_summary`、`anime_image`、`photo_search`、`emotion_expression` 和 `travel_plan`。照片查询按文件名过滤，未接入常规意图分发。MCP 客户端负责工具发现与调用；旅行地图服务需要服务端正确配置百度地图密钥，服务商不可用时不能保证地点、路线或报价完整。
+
+### 记忆与检索
+
+后端按账号维护独立 SQLite 数据和媒体目录；记忆检索基于现有 SQLite 检索流程与来源记录，回答使用检索到的资料并携带来源。陪伴人物还维护各自的对话记忆。记忆检索依赖已有数据，无法保证召回所有语义相近内容；当前不要将其描述为完整的向量数据库 RAG。资料删除与备份涉及私人内容，操作前应确认目标账号和范围。
+
+### 旅行规划
+
+客户端提交出发地、目的地、日期、天数、人数、预算和偏好，服务创建异步计划并记录阶段。规划服务调用地图工具获取可用地点、交通及其他数据，生成逐日内容、预算和手账地图；客户端可查询、取消、重试及刷新交通。具体航班、票价、行李额度和实时天气取决于数据源是否覆盖，查询失败应以界面返回状态为准，不能将预算预留当作实时票价。
+
+### 语音陪伴与数字人
+
+陪伴链路包括人物资料、音色、通话会话、语音识别、对话与语音合成；实时会话提供 WebSocket。数字人实验路径由客户端向 LiveTalking 准备人物视频并建立 WebRTC，将语音送入推理服务，再接收音视频。人物视频提供外观和原素材中的动作，声音克隆使用单独的声音样本；具体效果取决于素材、模型和 GPU 服务。手机显示静态封面时，应检查人物准备状态、电脑服务、连接和 WebRTC；它不能证明实时动画已经成功。
+
+### 接口索引
+
+| 模块 | 主要入口（`/api/v1` 下） |
+|---|---|
+| 状态与认证 | `/health`、`/auth/register`、`/auth/login`、`/auth/me` |
+| 媒体 | `/media/photos`、`/media/videos`、`/recordings`、`/media` |
+| Agent 任务 | `/agent/run`、`/agent/jobs`、`/agent/jobs/{id}/cancel`、`/agent/jobs/{id}/retry` |
+| Harness | `/harness/capabilities`、`/harness/events`、`/harness/tools/execute`、`/harness/mcp/{server}/discover` |
+| 录音与待办 | `/reports/generate`、`/reports/from-text`、`/tasks/extract`、`/tasks/{id}/confirm` |
+| 漫画与记忆 | `/comics/generate`、`/comics/captions`、`/memories/search` |
+| 陪伴 | `/companion/profiles`、`/companion/calls`、`/companion/calls/{id}/realtime`（WebSocket） |
+| 旅行 | `/travel/capabilities`、`/travel/requirements`、`/travel/plans`、`/travel/plans/{id}/maps/{day}.png` |
+
+请求字段、认证和返回结构以运行服务的 OpenAPI `/docs` 与源码为准。
+
+### 配置与运行排查
+
+`backend/.env.example` 给出配置名称：`QNAI_API_KEY` 与 `DASHSCOPE_API_KEY` 用于对应模型服务，`JEV_*` 控制意图网关，`BAIDU_MAPS_API_KEY` 配置地图，`MIAOBAN_DATA_DIR` 指定本地数据位置，`MIAOBAN_PUBLIC_API_ORIGIN` 用于需要回调访问的部署场景。实际环境请按服务权限单独配置；示例占位值不代表服务可用。
+
+安装失败先检查 Flutter、Java、Android SDK 和 Gradle 是否可用；手机连不上本机服务时检查服务监听地址、手机与电脑网络或 ADB reverse；Jev 失败时查看是否发生规则回退；旅行查询失败时检查 MCP 配置与服务响应；数字人无动态时检查 LiveTalking 模型、Avatar、GPU、服务日志和 WebRTC 连接。克隆仓库后需要自行准备被 Git 忽略的资源，具体构建与运行结果应在目标环境验证。
