@@ -16,6 +16,7 @@ import '../features/comic/comic_page.dart';
 import '../features/assistant/assistant_page.dart';
 import '../features/assistant/reports_page.dart';
 import '../features/assistant/job_center_page.dart';
+import '../features/assistant/companion_chat_page.dart';
 import '../features/tasks/tasks_page.dart';
 import '../features/travel/travel_pages.dart';
 import '../features/memories/memories_page.dart';
@@ -97,6 +98,7 @@ class _MiaobanAppState extends State<MiaobanApp> with WidgetsBindingObserver {
             CameraPage(video: s.uri.queryParameters['mode'] == 'video'),
       ),
       GoRoute(path: '/comic', builder: (_, s) => const ComicPage()),
+      GoRoute(path: '/chat', builder: (_, _) => const CompanionChatPage()),
       GoRoute(
         path: '/travel',
         builder: (_, s) => const TravelTheme(child: TravelHubPage()),

@@ -77,6 +77,8 @@ class BackendService {
     String text, {
     Map<String, dynamic> payload = const {},
     String? eventId,
+    List<Map<String, String>>? history,
+    bool chatOnly = false,
   }) async => _map(
     await client.post(
       '/api/v1/harness/events',
@@ -85,6 +87,8 @@ class BackendService {
         'text': text,
         'payload': payload,
         'event_id': eventId,
+        'history': ?history,
+        if (chatOnly) 'mode': 'chat',
       },
     ),
   );

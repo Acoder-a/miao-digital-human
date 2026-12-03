@@ -42,6 +42,15 @@ class HomePage extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         const Text('陪你记录每一个值得记住的瞬间。'),
+        const SizedBox(height: 16),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: FilledButton.icon(
+            onPressed: () => context.push('/chat'),
+            icon: const Icon(Icons.chat_bubble_outline_rounded),
+            label: const Text('和喵伴对话'),
+          ),
+        ),
         const SizedBox(height: 24),
         Card(
           child: Padding(

@@ -13,12 +13,13 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 from fastapi import (Depends, FastAPI, File, Form, Header, HTTPException,
                      Request, UploadFile, WebSocket, WebSocketDisconnect)
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .agents import Context, ToolRegistry, build_manager
 from .auth import AuthError, AuthStore
@@ -94,11 +95,30 @@ class PersonalityRequest(BaseModel):
     personality: str = Field(min_length=1, max_length=32)
 
 
+class HarnessChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(min_length=1, max_length=2000)
+
+
 class HarnessEventRequest(BaseModel):
     event_id: str | None = Field(default=None, min_length=8, max_length=100)
     session_id: str = Field(min_length=1, max_length=100)
     text: str = Field(min_length=1, max_length=4000)
     payload: dict = Field(default_factory=dict)
+    mode: Literal["auto", "chat"] = "auto"
+    history: list[HarnessChatMessage] | None = Field(default=None, max_length=12)
+
+    @field_validator("history")
+    @classmethod
+    def validate_history(cls, history: list[HarnessChatMessage] | None) -> list[HarnessChatMessage] | None:
+        if history is not None and (
+            len(history) % 2 or any(
+                message.role != ("user" if index % 2 == 0 else "assistant")
+                for index, message in enumerate(history)
+            )
+        ):
+            raise ValueError("对话历史需要按时间顺序提供完整的问答")
+        return history
 
 
 class HarnessToolRequest(BaseModel):
@@ -1300,9 +1320,11 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
         current = runtime_context.get()
         if current is None:
             raise HTTPException(401, "请先登录")
+        history = [message.model_dump() for message in request.history] if request.history is not None else None
         event = HarnessEvent(current.username, request.session_id, request.text, request.payload,
-                             request.event_id or str(uuid4()))
-        result = await harness.handle(event, ToolContext(current.username, request.session_id))
+                             request.event_id or str(uuid4()), chat_history=history)
+        result = await harness.handle(event, ToolContext(current.username, request.session_id),
+                                      requested_route="chat" if request.mode == "chat" else None)
         return result.__dict__
 
     @app.post("/api/v1/harness/tools/execute", dependencies=[Depends(authorized)])
