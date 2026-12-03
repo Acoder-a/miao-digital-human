@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Awaitable
 from uuid import uuid4
 
-from .decision import DecisionProviderManager
+from .decision import DecisionProviderManager, DecisionResult
 
 
 @dataclass
@@ -18,6 +18,7 @@ class HarnessEvent:
     text: str
     payload: dict[str, Any] = field(default_factory=dict)
     event_id: str = field(default_factory=lambda: str(uuid4()))
+    chat_history: list[dict[str, str]] | None = None
 
 
 @dataclass
@@ -129,13 +130,20 @@ class AgentRuntime:
         """校验请求后按路由处理；会话只保存最终回复，不保存中间工具结果。"""
         if not event.account_id or not event.session_id or len(event.text) > 4000:
             raise ValueError("会话或输入不合法")
-        self.sessions.append(event.account_id, event.session_id, "user", event.text)
+        # 手机可从本地恢复完整问答。显式历史仅作为本次聊天上下文，旧客户端仍使用内存会话。
+        use_server_history = event.chat_history is None
+        if use_server_history:
+            self.sessions.append(event.account_id, event.session_id, "user", event.text)
         self.state.set(event.event_id, "understanding")
         await self.events.publish("received", {"event_id": event.event_id})
 
         async def process():
             # 决策层只选路由；真正执行前还要经过工具网关的权限检查。
-            decision = await self.decision.decide(event.text)
+            if requested_route == "chat":
+                # 文字聊天模式无需分类，避免把闲聊中的关键词误识别为任务。
+                decision = DecisionResult("chat", 1.0, provider="explicit")
+            else:
+                decision = await self.decision.decide(event.text)
             # 旅行表单是明确的用户操作，不能被分类器误判成绘图或普通聊天。
             # 此参数只由服务端固定入口传入，不读取模型输出或任意 payload。
             if requested_route == "travel_plan":
@@ -149,8 +157,11 @@ class AgentRuntime:
                 if self.chat_handler is None:
                     return HarnessResponse(event.event_id, "needs_input", "chat",
                         "当前文字陪伴服务尚未配置。", provider=decision.provider)
-                reply = await self.chat_handler(event.text,
-                    self.sessions.get(event.account_id, event.session_id))
+                if event.chat_history is None:
+                    turns = self.sessions.get(event.account_id, event.session_id)
+                else:
+                    turns = [*event.chat_history, {"role": "user", "text": event.text}]
+                reply = await self.chat_handler(event.text, turns)
                 return HarnessResponse(event.event_id, "completed", "chat", reply,
                     {"speech": {"event": "speech.speak", "text": reply}},
                     {"event": "expression.play", "emotion": "smile", "intensity": 0.5,
@@ -170,7 +181,8 @@ class AgentRuntime:
         try:
             response = await asyncio.wait_for(task, self.timeout_seconds)
             self.state.set(event.event_id, response.state)
-            self.sessions.append(event.account_id, event.session_id, "assistant", response.message)
+            if use_server_history:
+                self.sessions.append(event.account_id, event.session_id, "assistant", response.message)
             await self.events.publish(response.state, {"event_id": event.event_id, "route": response.route})
             return response
         except asyncio.CancelledError:
