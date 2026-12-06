@@ -8,10 +8,10 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from miaoban.api import create_app
-from miaoban.companion import CompanionChat
-from miaoban.config import Settings
+from miaoban.realtime.companion import CompanionChat
+from miaoban.infra.config import Settings
 from miaoban.models import ModelError
-import miaoban.companion as module
+import miaoban.realtime.companion as module
 
 
 def settings(root):

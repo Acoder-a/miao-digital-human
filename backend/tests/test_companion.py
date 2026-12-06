@@ -5,9 +5,9 @@ from PIL import Image
 from types import SimpleNamespace
 
 from miaoban.api import create_app
-from miaoban.companion import CompanionChat, CompanionStore
-import miaoban.companion as companion_module
-from miaoban.config import Settings
+from miaoban.realtime.companion import CompanionChat, CompanionStore
+import miaoban.realtime.companion as companion_module
+from miaoban.infra.config import Settings
 
 
 def _settings(root):

@@ -11,7 +11,7 @@ Flutter Android APP 当前版本为 0.6.1。保留手机拍摄、录音、文件
 - 待办：Flash 从用户提供的文字或报告中抽取建议，任务中心需由用户点“确认”后才写入手机待办并申请本地提醒。
 - 记忆：本机时间轴与关键词搜索继续可离线使用；AI问答只在后端已上传资料里检索，返回真实来源ID和可打开的照片。
 - 登录页：提供手机号、密码、注册账号、忘记密码和登录入口；同一手机号账号可在其他设备登录。APP先连接公网HTTPS，公网不可用时自动发现同一局域网的电脑后端。新设备首次登录会在本机建立离线凭据缓存，普通用户不填写后端网址、模型密钥或单独的后端账号。
-- 当前后端源码与启动方式见 `..\backend\README.md`，Agent提示词见 `..\docs\agent-development-prompt.md` 和 `..\backend\miaoban\prompts\`。
+- 当前后端源码与启动方式见 `..\backend\README.md`，Agent提示词见 `..\docs\archive\agent-development-prompt.md` 和 `..\backend\miaoban\prompts\`。
 
 ## 工程位置
 

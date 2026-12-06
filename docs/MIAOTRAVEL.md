@@ -1,6 +1,6 @@
 # 喵伴旅行：实现与手动验收
 
-本模块在现有项目中增加旅行规划，并复用账户鉴权、SQLite、Qwen 客户端、Jev 决策与 ToolGateway。当前旅行地图视觉版已部署到现有后端，并生成 `0.9.37 (68)` ARM64 调试 APK。地图视觉变更通过离线测试和服务健康检查；本版尚未在真机重新完成整条旅行流程验收。
+旅行规划复用账户鉴权、SQLite、Qwen 客户端和 ToolGateway，由 LangGraph 保存各阶段进度并支持显式续跑。本页描述当前源码，末尾的部署和地图视觉验收记录对应历史版本。
 
 ## 文件结构
 
@@ -12,18 +12,19 @@ backend/miaoban/travel/
   engines.py    相邻地点分组、实际交通比较、营业时段、酒店位置排序
   renderer.py   真实坐标驱动的 PNG 手账地图
   service.py    TravelPlanningSkill、任务阶段、持久化、取消与历史
+  workflow.py   LangGraph 规划、候选替补、天气和地图阶段
 miaoban_app/lib/features/travel/travel_pages.dart
 miaoban_app/lib/services/travel_service.dart
 backend/tests/test_travel_offline.py
-scripts/verify-travel.ps1
-scripts/verify_travel_live.py
+scripts/verify/verify-travel.ps1
+scripts/verify/verify_travel_live.py
 ```
 
 ## 配置与依赖
 
-服务端 `backend/.env` 读取 `BAIDU_MAPS_API_KEY`。本次用户提供的 AK 已写入该本地文件；`.env` 被 backend/.gitignore 排除。示例文件只保留空值，Flutter 不接收 AK。系统环境变量优先于本地文件。更换部署机器需自行配置该机器环境，本次未修改远程服务器。
+服务端从 `backend/.env` 或环境变量读取 `BAIDU_MAPS_API_KEY`。模板只保留空值，Flutter 无需提供 AK。系统环境变量优先于本地文件，更换部署机器时需独立配置。
 
-声明但未安装：Python `mcp>=1.28,<2`、`jsonschema>=4.23,<5`，Flutter `url_launcher ^6.3.2`。MCP 使用维护中的官方 1.x SDK，明确限制 `<2`，避免自动升级到不兼容的 2.x API。其他媒体、WebView 和图片生成依赖沿用项目。
+运行前按后端 requirements 安装 MCP SDK、jsonschema 与 LangGraph 的 SQLite 检查点依赖。客户端地图跳转继续使用 Flutter 的 `url_launcher`。
 
 中文图片字体优先使用 `TRAVEL_FONT_PATH`；Windows 会查找微软雅黑/宋体，Linux 会查找 Noto Sans CJK。无中文字体时保留文字行程并展示明确警告，不输出方框乱码图片。Linux 部署前需配置有使用授权的中文字体。
 
@@ -31,15 +32,16 @@ scripts/verify_travel_live.py
 
 ## 执行链路
 
-首页或生活 → 喵伴旅行独立首页 → 规划新旅行 → 表单/自然语言提取 → FastAPI → Harness/Jev → `native:travel_plan` → `TravelPlanningSkill` → ToolGateway → 百度官方 Streamable HTTP MCP。
+首页或生活 → 喵伴旅行独立首页 → 规划新旅行 → 表单或自然语言提取 → FastAPI → MiaoHarness → `native:travel_plan` → LangGraph 旅行工作流。地图 MCP 从 ToolGateway 调用服务端白名单工具。
 
 移动端页面分为独立层级：`/travel` 是旅行功能首页，`/travel/new` 是规划表单，`/travel/history` 是旅行手账，行程详情与每日地图继续使用独立路由。旅行首页会展示服务状态、能力说明与最近三条计划。
 
-- 旅行表单为明确操作：Jev 结果保留决策来源，但服务端固定旅行入口避免误路由至漫画生成；普通 Harness 对话也增加了 `travel_plan` 意图。
+- 旅行表单由服务端直接选择旅行路由。通用自动入口也可以识别 `travel_plan` 意图。
 - 自然语言先提取到表单，用户可调整后提交。Qwen 只编排来自地图的真实 POI ID、建议停留时长和陪伴文字，不生成坐标、路程或酒店报价。
 - MCP 官方 SDK 完成初始化、分页 `tools/list`、`tools/call`、会话关闭；远程 Schema 经 jsonschema 验证。未发现工具/权限不足/超时会返回错误，禁止回退为模型伪造结果。
 - 运行阶段写入当前账户 SQLite；客户端每 3 秒读取真实状态，不用百分比模拟进度。退出页面不会取消后台任务；明确点击取消才取消任务。
-- 每账户最多同时运行两个旅行任务。单任务限 20 分钟。重试创建新计划，不覆盖旧计划。服务重启把未结束任务标记失败，不自动再次消费额度。
+- 每账户最多同时运行两个旅行任务。单任务限 20 分钟。原重试接口创建新计划，`POST /api/v1/travel/plans/{id}/resume` 续跑已中断的行程，复用已落库的景点和交通结果。服务重启保留中断状态并等待用户继续。
+- 工作流依序提取要求、搜索候选景点、查询跨城交通、编排行程、推荐酒店及起点、查询天气并绘制地图。营业时间或路线冲突会从已查候选中替补，最多重规划两轮。天气或地图阶段失败后可以回到检查点继续。
 - 工具审计记录名称、参数、时间、耗时、成功状态；地点与交通结果保存数据来源及采集时间。任务中的相同地点不跨账户共享。
 - Persona 使用当前陪伴者性格配置，指导 Qwen 的概要语气；进度使用喵伴思考动画，结束使用微笑。
 
@@ -73,7 +75,7 @@ scripts/verify_travel_live.py
 Set-Location 'E:\毕设设计'
 # 将 python 换成实际后端虚拟环境的 python.exe。
 python -m pip install 'mcp>=1.28,<2' 'jsonschema>=4.23,<5'
-.\scripts\verify-travel.ps1 -Mode Offline -Python python
+.\scripts\verify\verify-travel.ps1 -Mode Offline -Python python
 
 Set-Location '.\miaoban_app'
 flutter pub get
@@ -91,12 +93,12 @@ Set-Location 'E:\毕设设计\backend'
 python -m uvicorn miaoban.api:create_app --factory --host 0.0.0.0 --port 8000
 ```
 
-真实验收会调用地图与已配置的 Jev/Qwen，可能产生费用。需使用当前测试账户登录接口取得的 Bearer token，不能用百度 AK 替代账户 token：
+真实验收会调用地图与已配置的 Qwen，可能产生费用。请使用当前测试账户登录接口取得的 Bearer token。
 
 ```powershell
 Set-Location 'E:\毕设设计'
 $env:MIAOBAN_TEST_BEARER = Read-Host '粘贴测试账户的 Bearer token（不要带 Bearer 前缀）'
-.\scripts\verify-travel.ps1 -Mode Live -BaseUrl 'http://127.0.0.1:8000' -AllowExternalCalls
+.\scripts\verify\verify-travel.ps1 -Mode Live -BaseUrl 'http://127.0.0.1:8000' -AllowExternalCalls
 Remove-Item Env:MIAOBAN_TEST_BEARER
 ```
 

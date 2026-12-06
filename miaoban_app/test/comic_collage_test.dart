@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
-import 'package:miaoban_app/services/media_service.dart';
+import 'package:miaoban_app/services/media/media_service.dart';
 
 void main() {
   test('local collage fills one page for 2 and 5 selected photos', () async {

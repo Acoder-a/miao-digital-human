@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from miaoban.api import create_app
-from miaoban.config import Settings
+from miaoban.infra.config import Settings
 
 
 @pytest.mark.parametrize("seconds,expected", [(3599, 200), (3600, 200), (3601, 422)])

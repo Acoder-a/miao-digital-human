@@ -9,7 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../app/app_controller.dart';
 import '../../core/models.dart';
 import '../../core/widgets.dart';
-import '../../services/backend_service.dart';
+import '../../services/api/backend_service.dart';
 import 'shape_editor.dart';
 
 class ComicPage extends StatefulWidget {
@@ -187,6 +187,35 @@ class _ComicPageState extends State<ComicPage> {
       aiJobId = id;
       while (mounted) {
         final job = await service.job(id);
+        if (!mounted) return;
+        if (job['state'] == 'waiting_confirmation') {
+          final preview = job['interrupt'];
+          final count = preview is Map ? preview['image_count'] : null;
+          setState(() => stage = '等待确认生成照片');
+          final approval = await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: const Text('确认生成漫画？'),
+              content: Text('将处理 ${count ?? ids.length} 张照片，可能产生模型调用费用。'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('取消任务'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('确认生成'),
+                ),
+              ],
+            ),
+          );
+          if (!mounted) return;
+          if (approval == null) return;
+          await service.resumeJob(id, approved: approval);
+          if (!approval) return;
+          await Future<void>.delayed(const Duration(seconds: 2));
+          continue;
+        }
         final current = (job['progress'] as num?)?.toInt() ?? 0;
         setState(() {
           progress = current;

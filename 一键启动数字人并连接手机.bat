@@ -17,7 +17,7 @@ echo Miaoban startup began at %date% %time% > "%RUNLOG%"
 
 if exist "%APK%" if exist "%PROJECT%\dist\build-1.0.15.done" goto :apk_ready
 echo [1/6] Building Miaoban 1.0.15...
-call "%PROJECT%\tools\build-livetalking-apk-1.0.15.bat"
+call "%PROJECT%\scripts\dev\build-livetalking-apk-1.0.15.bat"
 if errorlevel 1 (
   echo Build failed. See: "%PROJECT%\dist\build-1.0.15.log"
   echo Build failed >> "%RUNLOG%"
@@ -26,15 +26,15 @@ if errorlevel 1 (
 
 :apk_ready
 echo [2/6] Starting LiveTalking GPU service...
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PROJECT%\tools\start-livetalking.ps1" -Action Start >> "%RUNLOG%" 2>&1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PROJECT%\scripts\livetalking\start-livetalking.ps1" -Action Start >> "%RUNLOG%" 2>&1
 if errorlevel 1 goto :failed
 
 echo Starting idle motion preparation...
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PROJECT%\tools\start-idle-worker.ps1" >> "%RUNLOG%" 2>&1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PROJECT%\scripts\livetalking\start-idle-worker.ps1" >> "%RUNLOG%" 2>&1
 if errorlevel 1 goto :failed
 
 echo Starting local WebRTC relay...
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PROJECT%\tools\start-local-turn.ps1" >> "%RUNLOG%" 2>&1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PROJECT%\scripts\dev\start-local-turn.ps1" >> "%RUNLOG%" 2>&1
 if errorlevel 1 goto :failed
 
 echo [3/6] Starting ADB...

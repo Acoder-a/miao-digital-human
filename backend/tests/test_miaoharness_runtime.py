@@ -1,16 +1,18 @@
-"""离线契约测试；本次注释整理不执行此文件。"""
+"""覆盖运行时和工具权限的离线契约测试。"""
 import asyncio
 import sys
 
-from miaoban.miaoharness.core import AgentRuntime, HarnessEvent, AgentOrchestrator
-from miaoban.miaoharness.decision import (DecisionProviderManager, DecisionResult,
+import pytest
+
+from miaoban.runtime.lifecycle import AgentRuntime, HarnessEvent, AgentOrchestrator
+from miaoban.agents.router import (DecisionProviderManager, DecisionResult,
                                           MockDecisionProvider, RuleBasedDecisionProvider)
-from miaoban.miaoharness.gateway import ToolContext, ToolGateway
-from miaoban.miaoharness.mcp import MCPClientManager, MCPServerConfig
-from miaoban.miaoharness.skills import NativeSkill, SkillOutput, SkillRegistry, ReminderInput
+from miaoban.tools.gateway import ToolContext, ToolGateway
+from miaoban.tools.mcp import MCPClientManager, MCPError, MCPServerConfig
+from miaoban.tools.registry import NativeSkill, SkillOutput, SkillRegistry, ReminderInput
 
 
-def test_runtime_chat_uses_mock_provider_without_jev_network():
+def test_runtime_chat_uses_mock_provider_offline():
     async def reply(text, turns):
         assert turns[-1]["text"] == text
         return "你好，我在这里。"
@@ -29,6 +31,14 @@ def test_runtime_chat_uses_mock_provider_without_jev_network():
         assert result.result["speech"]["text"] == result.message
         assert runtime.sessions.get("bob", "call-1") == []
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind", ["integer", "number"])
+def test_mcp_numeric_argument_rejects_boolean(kind):
+    schema = {"type": "object", "properties": {"count": {"type": kind}}, "required": ["count"]}
+    MCPClientManager._validate_arguments(schema, {"count": 1})
+    with pytest.raises(MCPError, match="参数类型错误"):
+        MCPClientManager._validate_arguments(schema, {"count": True})
 
 
 def test_tool_gateway_requires_confirmation_for_write_skill():
@@ -61,10 +71,12 @@ def test_mcp_unknown_tool_does_not_spawn_process():
 
 
 def test_local_demo_mcp_unicode_stdio():
+    from miaoban.tools.demo_mcp import server_command
+
     async def run():
         mcp = MCPClientManager({"knowledge_demo": MCPServerConfig(
             "knowledge_demo", "stdio",
-            command=(sys.executable, "-m", "miaoban.miaoharness.demo_mcp"),
+            command=server_command(),
             allowed_tools=frozenset({"search_knowledge"}))})
         assert len(await mcp.discover("knowledge_demo")) == 1
         result = await mcp.call("knowledge_demo", "search_knowledge", {"query": "报告"})

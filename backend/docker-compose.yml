@@ -1,6 +1,6 @@
 # 喵伴主后端（云端 CPU 版）编排文件
 # 用法（在 backend/ 目录）： docker compose up -d --build
-# 前置：复制 .env.cloud.example 为 .env 并填好必填项（见 deployment/cloud-backend/README.md）
+# 前置：复制 .env.cloud.example 为 .env 并填好必填项（见 deploy/cloud-backend/README.md）
 services:
   miaoban:
     build: .

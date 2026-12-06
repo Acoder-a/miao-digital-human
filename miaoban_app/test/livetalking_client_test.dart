@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:miaoban_app/services/livetalking_client.dart';
+import 'package:miaoban_app/services/realtime/livetalking_client.dart';
 
 void main() {
   test(

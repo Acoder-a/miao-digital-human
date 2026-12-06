@@ -8,10 +8,10 @@ import httpx
 from fastapi.testclient import TestClient
 
 from miaoban.api import create_app
-from miaoban.config import Settings
-from miaoban.companion import CompanionChat, CompanionStore
-from miaoban.cloud_speech import CloudCompanionSpeech
-from miaoban.personality import catalogue, dialogue_style
+from miaoban.infra.config import Settings
+from miaoban.realtime.companion import CompanionChat, CompanionStore
+from miaoban.models.tts import CloudCompanionSpeech
+from miaoban.realtime.personality import catalogue, dialogue_style
 
 
 def test_selection_persists_and_isolated_accounts_apply_to_desktop_turn(tmp_path):

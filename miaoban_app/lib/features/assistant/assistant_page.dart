@@ -9,8 +9,8 @@ import 'package:go_router/go_router.dart';
 import '../../app/app_controller.dart';
 import '../../core/models.dart';
 import '../../core/widgets.dart';
-import '../../services/backend_service.dart';
-import '../../services/screen_awake.dart';
+import '../../services/api/backend_service.dart';
+import '../../services/local/screen_awake.dart';
 
 class AssistantPage extends StatefulWidget {
   final bool autoStart;

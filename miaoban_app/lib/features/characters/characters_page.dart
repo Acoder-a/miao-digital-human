@@ -10,7 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../app/app_controller.dart';
 import '../../core/models.dart';
 import '../../core/widgets.dart';
-import '../../services/expression_service.dart';
+import '../../services/media/expression_service.dart';
 
 class CharactersPage extends StatelessWidget {
   const CharactersPage({super.key});

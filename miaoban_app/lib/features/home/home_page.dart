@@ -7,8 +7,8 @@ import 'package:go_router/go_router.dart';
 import '../../app/app_controller.dart';
 import '../../core/models.dart';
 import '../../core/widgets.dart';
-import '../../services/device_adapter.dart';
-import '../../services/backend_service.dart';
+import '../../services/media/device_adapter.dart';
+import '../../services/api/backend_service.dart';
 
 class HomePage extends StatelessWidget {
   const HomePage({super.key});
@@ -42,6 +42,15 @@ class HomePage extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         const Text('陪你记录每一个值得记住的瞬间。'),
+        const SizedBox(height: 16),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: FilledButton.icon(
+            onPressed: () => context.push('/chat'),
+            icon: const Icon(Icons.chat_bubble_outline_rounded),
+            label: const Text('和喵伴对话'),
+          ),
+        ),
         const SizedBox(height: 24),
         Card(
           child: Padding(

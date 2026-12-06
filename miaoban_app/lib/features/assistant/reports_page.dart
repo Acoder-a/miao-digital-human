@@ -8,7 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../app/app_controller.dart';
 import '../../core/widgets.dart';
-import '../../services/backend_service.dart';
+import '../../services/api/backend_service.dart';
 
 class ReportsPage extends StatefulWidget {
   final String kind;

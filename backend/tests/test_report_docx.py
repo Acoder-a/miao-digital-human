@@ -5,8 +5,8 @@ from docx.oxml.ns import qn
 from fastapi.testclient import TestClient
 
 from miaoban.api import create_app
-from miaoban.config import Settings
-from miaoban.report_docx import build_report_docx
+from miaoban.infra.config import Settings
+from miaoban.agents.report_docx import build_report_docx
 from miaoban.agents import _local_report
 
 

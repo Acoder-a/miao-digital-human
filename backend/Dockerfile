@@ -31,4 +31,4 @@ EXPOSE 8000
 
 # run_server.py 会自行加载同目录 .env（若由 compose env_file 注入环境变量则不依赖文件），
 # 并以 host=0.0.0.0、port=8000 启动 uvicorn。
-CMD ["python", "run_server.py"]
+CMD ["python", "run.py"]

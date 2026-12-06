@@ -10,9 +10,9 @@ import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:miaoban_app/app/app.dart';
 import 'package:miaoban_app/app/app_controller.dart';
-import 'package:miaoban_app/services/expression_service.dart';
-import 'package:miaoban_app/services/media_service.dart';
-import 'package:miaoban_app/services/notification_service.dart';
+import 'package:miaoban_app/services/media/expression_service.dart';
+import 'package:miaoban_app/services/media/media_service.dart';
+import 'package:miaoban_app/services/local/notification_service.dart';
 
 import '../test/navigation_test.dart' show EmptyDatabase;
 

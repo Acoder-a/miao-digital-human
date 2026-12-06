@@ -21,13 +21,15 @@
 flowchart TD
     U[用户 / Android App] --> API[FastAPI 业务接口]
     API --> H[MiaoHarness 运行时]
-    H --> D[Jev 意图识别 / 规则回退]
+    H --> D[结构化模型路由 / 本地规则]
     D --> O[AgentOrchestrator 路由分发]
     O --> G[ToolGateway 权限与调用入口]
     G --> S[原生 Skill 注册表]
     G --> M[MCP 客户端 / 百度地图]
     S --> P[TaskPlanner 固定依赖计划]
-    P --> T[TaskScheduler 调度与状态保存]
+    P --> T[LangGraph StateGraph 调度与恢复]
+    T --> CP[(账号级 SQLite 检查点)]
+    T --> Q[产物校验与人工审批]
     T --> A[专职 Agent]
     A --> DB[(SQLite / 账号数据)]
     A --> AI[模型和媒体服务]
@@ -40,22 +42,18 @@ Flutter Android
   ├─ 实时陪伴 → ASR/LLM/TTS 服务
   └─ 数字人 → LiveTalking WebRTC（本机 GPU 推理服务）
 
-请求事件 → MiaoHarness → Jev 意图路由（低置信度回退规则）
+请求事件 → MiaoHarness → 结构化模型路由（低置信度回退规则）
                          ├─ 原生 Skill → ToolGateway → 业务能力/MCP
-                         └─ TaskPlanner → 依赖工作流 → TaskScheduler → 专职 Agent
+                         └─ TaskPlanner → LangGraph 依赖工作流 → 专职 Agent
 ```
 
-### 中文架构图
+### 早期架构图
 
-![多 Agent 架构图](docs/architecture/multi-agent-zh.png)
-
-![MiaoHarness 架构图](docs/architecture/harness-zh.png)
-
-图示为主要流程的概览：部分 Skill 直接执行，旅行 Skill 可再次通过网关调用 MCP；监督 Agent 也可为旧任务入口提供路由提示。具体实现以源码和下方说明为准。
+[多 Agent 原始架构图](docs/architecture/multi-agent-zh.png)和 [MiaoHarness 原始架构图](docs/architecture/harness-zh.png)保留作历史参考。当前路径以上方 Mermaid 图和下文说明为准。
 
 ### Agent 与 Harness
 
-Agent 采用统一执行接口和显式注册，不由模型临时创建。当前角色包括 Supervisor、Media、Comic、Recording、Task、Memory、Expression。Jev/规则决定有限业务路由；对多步骤业务，TaskPlanner 根据任务类型构造受约束的依赖计划，TaskScheduler 按依赖执行、传递前序结果、并行运行互不依赖步骤，并持久化状态、限制并发和执行超时。这属于**路由加工作流编排型 Multi-Agent**，不描述为 Agent 自主协商。
+Agent 按统一执行接口显式注册。模型和本地规则选择有限业务路由，TaskPlanner 根据任务类型构造受约束的依赖计划。TaskScheduler 将计划交给 LangGraph，按依赖传递结果和并发执行。工作流支持账号级检查点、人工审批和显式恢复。
 
 MiaoHarness 管理事件、会话、状态、超时和取消；ToolGateway 统一执行原生 Skill 与 MCP 工具，校验参数、白名单和权限。Skill 将待办提取、记忆检索、录音整理、动漫化、照片元数据查询、表情及旅行规划包装为结构化输入输出能力。照片查询当前按文件名匹配元数据，不是图像语义搜索。旅行规划调用百度地图 MCP（需配置有效服务凭证）；另有只读演示知识 MCP。
 
@@ -69,10 +67,11 @@ MiaoHarness 管理事件、会话、状态、超时和取消；ToolGateway 统�
 |---|---|
 | `miaoban_app/` | Flutter Android 客户端源码、页面、服务和测试 |
 | `backend/miaoban/` | FastAPI、业务模块、Agent、调度器及数据访问 |
-| `backend/miaoban/miaoharness/` | Harness、Jev 决策、Skill 注册、MCP 客户端和工具网关 |
-| `backend/miaoban/travel/` | 旅行规划、地图数据、行程模型与手账图渲染 |
-| `tools/` | 本机后端、LiveTalking、ADB/USB 和构建辅助脚本 |
-| `deployment/` | 服务部署模板、Nginx 配置与服务单元 |
+| `backend/miaoban/tools/` | Skill 注册、MCP 客户端和工具网关 |
+| `backend/miaoban/runtime/` | LangGraph 节点、状态及账号级 SQLite 检查点 |
+| `backend/miaoban/agents/travel/` | 旅行规划、地图数据、行程模型与手账图渲染 |
+| `scripts/` | 本机后端、LiveTalking、ADB/USB 和构建辅助脚本 |
+| `deploy/` | 服务部署模板、Nginx 配置与服务单元 |
 | `docs/` | Agent/Harness、旅行、数字人、部署和验收文档 |
 | `models/`、`storage/` | 本地模型和运行数据位置；不作为 Git 源码分发 |
 
@@ -86,7 +85,7 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 Copy-Item .env.example .env
-# 按需在本机 .env 配置模型、Jev、百度地图等服务凭证
+# 按需在本机 .env 配置模型、百度地图等服务凭证
 .\run.ps1
 ```
 
@@ -101,11 +100,11 @@ flutter pub get
 flutter run
 ```
 
-项目构建辅助脚本位于 `miaoban_app/tool/` 与 `tools/`。USB 真机调试前确认 ADB 已授权。调试 APK 不等于正式签名发布包。
+项目构建辅助脚本位于 `miaoban_app/tool/` 与 `scripts/`。USB 真机调试前确认 ADB 已授权。调试 APK 不等于正式签名发布包。
 
 ### LiveTalking 数字人
 
-LiveTalking 需要单独的 Python/WSL、FFmpeg、兼容 CUDA 的 NVIDIA GPU、对应模型权重及 Avatar 缓存。RTX 3060 属于目标本机实验设备；手机通过局域网或 USB ADB reverse 访问电脑服务。公网部署前还要补齐鉴权、TLS、WebRTC ICE/TURN 与隔离。按 [`docs/live-talking.md`](docs/live-talking.md) 和 `tools/start-livetalking.ps1` 配置。权重不会从本仓库下载。
+LiveTalking 需要单独的 Python/WSL、FFmpeg、兼容 CUDA 的 NVIDIA GPU、对应模型权重及 Avatar 缓存。RTX 3060 属于目标本机实验设备；手机通过局域网或 USB ADB reverse 访问电脑服务。公网部署前还要补齐鉴权、TLS、WebRTC ICE/TURN 与隔离。按 [`docs/live-talking.md`](docs/live-talking.md) 和 `scripts/livetalking/start-livetalking.ps1` 配置。权重不会从本仓库下载。
 
 ## 主要文档
 
@@ -118,7 +117,7 @@ LiveTalking 需要单独的 Python/WSL、FFmpeg、兼容 CUDA 的 NVIDIA GPU、�
 
 ## 验证说明
 
-测试和验收结果以各模块最新记录为准。旧文档可能保留历史版本的测试结论或待办状态；不能将历史记录视为当前公网部署、GPU 推理或实体手机的最新验收。外部模型服务、Jev、百度地图和 LiveTalking 均需相应凭证/运行时才能端到端验证。
+测试和验收结果以各模块最新记录为准。外部模型、百度地图和 LiveTalking 的端到端验收需要对应凭证、运行环境及设备。公网部署、GPU 推理和真机验收需分别记录。
 
 ## 上游与许可
 
@@ -133,7 +132,7 @@ LiveTalking 需要单独的 Python/WSL、FFmpeg、兼容 CUDA 的 NVIDIA GPU、�
 | 客户端 | Flutter / Dart、go_router、Dio、SQLite、camera、record、flutter_webrtc |
 | 后端 | Python、FastAPI、Pydantic、asyncio、httpx、SQLite |
 | 模型与媒体 | Qwen 系列文本与图像服务、faster-whisper、Pillow、语音合成服务 |
-| Agent 工程 | 自研 TaskPlanner、TaskScheduler、MiaoHarness、Jev、SkillRegistry、MCP |
+| Agent 工程 | MiaoHarness、TaskPlanner、LangGraph、AsyncSqliteSaver、SkillRegistry、MCP |
 | 数字人 | LiveTalking、Wav2Lip、WebRTC、FFmpeg、CUDA；依赖外部运行环境 |
 
 ### 多 Agent 的职责与调度
@@ -160,17 +159,17 @@ flowchart LR
     L --> F[Expression: 成功事件]
 ```
 
-计划中的每一步包含 Agent ID、动作、输入和依赖；调度器将已完成步骤的结果传递给后续步骤。没有依赖关系的步骤可并发执行，通过信号量限制并发量。任务、步骤状态及消息记录到 SQLite；失败或取消保留状态，重试创建新任务。系统重启时中断任务不会自动重放收费调用。
+每一步包含 Agent ID、动作、输入和依赖。LangGraph 用 `Send` 扇出已经满足依赖的步骤，信号量限制实际并发。任务状态继续写入 SQLite。中断后显式恢复会跳过已完成的步骤，旧重试入口继续创建新任务。系统重启会保留中断状态，等待用户决定是否继续。
 
-### Harness、Jev、Skill 与 MCP
+### Harness、模型路由、Skill 与 MCP
 
-MiaoHarness 接收事件，维护会话和事件状态。DecisionProviderManager 使用 Jev 生成结构化路由，响应无效、低置信度或服务不可用时使用本地规则；部分简单寒暄可直接走规则。Jev 只处理有限意图选择，不授权写操作。普通聊天走现有对话处理器；其他路由交给编排器与工具网关。
+MiaoHarness 接收事件，维护会话和任务状态。DecisionProviderManager 复用现有文本模型得到结构化路由，响应无效、置信度低或服务不可用时使用本地规则。显式文字聊天与短寒暄直接进入陪伴对话。业务路由经编排器和工具网关执行，写操作要求用户明确确认。
 
 原生 Skill 声明 ID、输入/输出模型、权限和异步执行函数。注册表校验输入输出，ToolGateway 检查工具来源、白名单和权限，统一返回结果或错误。已注册能力包括 `reminder`、`memory_search`、`meeting_summary`、`anime_image`、`photo_search`、`emotion_expression` 和 `travel_plan`。照片查询按文件名过滤，未接入常规意图分发。MCP 客户端负责工具发现与调用；旅行地图服务需要服务端正确配置百度地图密钥，服务商不可用时不能保证地点、路线或报价完整。
 
 ### 记忆与检索
 
-后端按账号维护独立 SQLite 数据和媒体目录；记忆检索基于现有 SQLite 检索流程与来源记录，回答使用检索到的资料并携带来源。陪伴人物还维护各自的对话记忆。记忆检索依赖已有数据，无法保证召回所有语义相近内容；当前不要将其描述为完整的向量数据库 RAG。资料删除与备份涉及私人内容，操作前应确认目标账号和范围。
+后端按账号维护独立 SQLite 数据和媒体目录。记忆检索保留真实来源，从时序事实区分当前值和历史值。默认 FTS5 trigram 与短词查找即可运行，可选本地嵌入模型和 SQLite 向量排序。陪伴人物继续维护各自的对话记忆。资料删除与备份涉及私人内容，操作前应确认目标账号和范围。
 
 ### 旅行规划
 
@@ -186,7 +185,7 @@ MiaoHarness 接收事件，维护会话和事件状态。DecisionProviderManager
 |---|---|
 | 状态与认证 | `/health`、`/auth/register`、`/auth/login`、`/auth/me` |
 | 媒体 | `/media/photos`、`/media/videos`、`/recordings`、`/media` |
-| Agent 任务 | `/agent/run`、`/agent/jobs`、`/agent/jobs/{id}/cancel`、`/agent/jobs/{id}/retry` |
+| Agent 任务 | `/agent/run`、`/agent/jobs`、`/agent/jobs/{id}/cancel`、`/agent/jobs/{id}/retry`、`/agent/jobs/{id}/resume`、`/agent/jobs/{id}/events`（SSE） |
 | Harness | `/harness/capabilities`、`/harness/events`、`/harness/tools/execute`、`/harness/mcp/{server}/discover` |
 | 录音与待办 | `/reports/generate`、`/reports/from-text`、`/tasks/extract`、`/tasks/{id}/confirm` |
 | 漫画与记忆 | `/comics/generate`、`/comics/captions`、`/memories/search` |
@@ -197,6 +196,6 @@ MiaoHarness 接收事件，维护会话和事件状态。DecisionProviderManager
 
 ### 配置与运行排查
 
-`backend/.env.example` 给出配置名称：`QNAI_API_KEY` 与 `DASHSCOPE_API_KEY` 用于对应模型服务，`JEV_*` 控制意图网关，`BAIDU_MAPS_API_KEY` 配置地图，`MIAOBAN_DATA_DIR` 指定本地数据位置，`MIAOBAN_PUBLIC_API_ORIGIN` 用于需要回调访问的部署场景。实际环境请按服务权限单独配置；示例占位值不代表服务可用。
+`backend/.env.example` 给出模型服务、路由超时与置信度、百度地图、数据目录，以及对外回调地址的配置。按需要在服务端填写凭证，示例占位值无法访问外部服务。
 
-安装失败先检查 Flutter、Java、Android SDK 和 Gradle 是否可用；手机连不上本机服务时检查服务监听地址、手机与电脑网络或 ADB reverse；Jev 失败时查看是否发生规则回退；旅行查询失败时检查 MCP 配置与服务响应；数字人无动态时检查 LiveTalking 模型、Avatar、GPU、服务日志和 WebRTC 连接。克隆仓库后需要自行准备被 Git 忽略的资源，具体构建与运行结果应在目标环境验证。
+路由不符预期时，查看任务或事件记录中的路由来源和回退原因。旅行查询失败时检查 MCP 配置与服务响应。数字人无动态时，检查 LiveTalking 模型、Avatar、GPU 和 WebRTC 连接。构建及真机启动步骤见上面的 Android 与 LiveTalking 章节。

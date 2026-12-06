@@ -7,10 +7,10 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from miaoban.api import create_app
-from miaoban.config import Settings
-from miaoban.engine import TaskPlanner
-from miaoban.schemas import JobState
-from miaoban.store import Store
+from miaoban.infra.config import Settings
+from miaoban.agents.planner import TaskPlanner
+from miaoban.runtime.state import JobState
+from miaoban.infra.store import Store
 
 
 def settings(root):
@@ -316,7 +316,7 @@ def test_comic_api_uses_generated_images_and_authenticated_download(tmp_path):
 
 def test_comic_captions_endpoint_and_variable_layouts(tmp_path, monkeypatch):
     from io import BytesIO
-    from miaoban.comic_art import compose_comic
+    from miaoban.agents.comic_art import compose_comic
 
     paths = []
     for index in range(9):
@@ -334,7 +334,7 @@ def test_comic_captions_endpoint_and_variable_layouts(tmp_path, monkeypatch):
         results.append(output.stat().st_size)
     assert len(set(results)) == 4
 
-    monkeypatch.setattr("miaoban.api.suggest_captions", lambda items: {
+    monkeypatch.setattr("miaoban.api.comic.suggest_captions", lambda items: {
         "model": "local-test", "suggestions": [
             {"caption": "吃火锅啦~", "scene": "火锅", "confidence": .9} for _ in items]})
     app = create_app(settings(tmp_path / "api"))

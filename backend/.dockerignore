@@ -25,10 +25,17 @@ third_party/
 mynah/
 
 # 静态资源 / 文档 / 临时探针脚本
-assets/
+assets/*
+!assets/travel_scenes/
+!assets/travel_emotes/
+!assets/fonts/
 docs/
 _test_*/
 probe_*
 backup.py
 restore_backup.py
 *.log
+
+!miaoban/models/
+!miaoban/models/*.py
+scripts/debug/

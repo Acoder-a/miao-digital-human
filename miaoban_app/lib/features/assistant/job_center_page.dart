@@ -9,7 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../app/app_controller.dart';
 import '../../core/models.dart';
 import '../../core/widgets.dart';
-import '../../services/backend_service.dart';
+import '../../services/api/backend_service.dart';
 
 class JobCenterPage extends StatefulWidget {
   const JobCenterPage({super.key});
@@ -157,6 +157,20 @@ class _JobCenterPageState extends State<JobCenterPage> {
       if (mounted) context.push('/media/${saved.id}');
     } catch (e) {
       if (mounted) toast(context, BackendService.explain(e));
+    }
+  }
+
+  Future<void> resumeJob(Map job, {bool? approved}) async {
+    final client = AppScope.of(context).ai;
+    if (client == null) return;
+    try {
+      await client.resumeJob('${job['id']}', approved: approved);
+      if (mounted) {
+        toast(context, approved == false ? '已取消生成' : '已提交继续请求');
+        await refresh();
+      }
+    } catch (error) {
+      if (mounted) toast(context, BackendService.explain(error));
     }
   }
 
@@ -327,6 +341,39 @@ class _JobCenterPageState extends State<JobCenterPage> {
                       icon: const Icon(Icons.refresh),
                       label: const Text('重试任务'),
                     ),
+                  if (job['state'] == 'failed')
+                    TextButton.icon(
+                      onPressed: () => resumeJob(job),
+                      icon: const Icon(Icons.play_arrow_outlined),
+                      label: const Text('从断点继续'),
+                    ),
+                  if (job['state'] == 'waiting_confirmation') ...[
+                    ListTile(
+                      title: const Text('确认后才开始生成'),
+                      subtitle: Text(
+                        (job['interrupt'] as Map?)?['reason'] == 'travel_plan'
+                            ? '将查询旅行地点与交通，可能产生外部调用费用。'
+                            : (job['interrupt'] as Map?)?['reason'] ==
+                                  'cloud_asr'
+                            ? '将调用云端语音识别，可能产生转写费用。'
+                            : '将处理 ${(job['interrupt'] as Map?)?['image_count'] ?? '多'} 张照片，可能产生模型调用费用。',
+                      ),
+                    ),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
+                      children: [
+                        TextButton(
+                          onPressed: () => resumeJob(job, approved: false),
+                          child: const Text('取消任务'),
+                        ),
+                        FilledButton(
+                          onPressed: () => resumeJob(job, approved: true),
+                          child: const Text('确认生成'),
+                        ),
+                      ],
+                    ),
+                  ],
                   if (job['state'] == 'succeeded' && job['kind'] == 'comic')
                     FutureBuilder(
                       future: AppScope.of(context).ai!.jobFile('${job['id']}'),
@@ -424,6 +471,7 @@ class _JobCenterPageState extends State<JobCenterPage> {
       {
         'queued': '等待处理',
         'running': '正在处理',
+        'waiting_confirmation': '待确认',
         'succeeded': '已完成',
         'failed': '失败',
         'cancelled': '已取消',

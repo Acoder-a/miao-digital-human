@@ -5,10 +5,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app/app.dart';
 import 'app/app_controller.dart';
-import 'services/database_service.dart';
-import 'services/expression_service.dart';
-import 'services/media_service.dart';
-import 'services/notification_service.dart';
+import 'services/local/database_service.dart';
+import 'services/media/expression_service.dart';
+import 'services/media/media_service.dart';
+import 'services/local/notification_service.dart';
 import 'features/auth/startup_splash_page.dart';
 
 /// 单步初始化包装：失败时把具体步骤与原始错误一起抛出，

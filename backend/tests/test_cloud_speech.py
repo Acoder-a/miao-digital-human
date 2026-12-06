@@ -3,7 +3,7 @@ from pathlib import Path
 
 import httpx
 
-from miaoban.cloud_speech import CloudCompanionSpeech
+from miaoban.models.tts import CloudCompanionSpeech
 
 
 def test_tts_and_model_bound_voice_enrollment_use_existing_key(tmp_path: Path):
