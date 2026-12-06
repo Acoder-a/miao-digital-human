@@ -17,13 +17,13 @@
 
 ```bash
 cd /opt/miaoban/backend
-sudo -u miaoban /opt/miaoban/venv/bin/python backup.py \
+sudo -u miaoban /opt/miaoban/venv/bin/python scripts/ops/backup.py \
   --data-dir /var/lib/miaoban \
   --output-dir /var/lib/miaoban/backups
 ls -lh /var/lib/miaoban/backups
 ```
 
-新版 `backup.py` 会一致性备份账号数据库、每个账号的 SQLite、上传素材、生成作品和任务资料，不包含 API Key。它不会停止或修改现有项目。
+新版 `scripts/ops/backup.py` 会一致性备份账号数据库、每个账号的 SQLite、上传素材、生成作品和任务资料，不包含 API Key。它不会停止或修改现有项目。
 
 在 Windows PowerShell 下载最后生成的 ZIP：
 
@@ -37,7 +37,7 @@ scp root@47.93.229.148:/var/lib/miaoban/backups/miaoban-full-日期时间.zip E:
 
 ```powershell
 Set-Location 'E:\毕设设计\backend'
-python .\restore_backup.py 'E:\毕设设计\backups\miaoban-full-日期时间.zip' `
+python .\scripts/ops/restore_backup.py 'E:\毕设设计\backups\miaoban-full-日期时间.zip' `
   --target 'E:\毕设设计\backend\storage-restored'
 ```
 

@@ -7,10 +7,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:miaoban_app/app/app.dart';
 import 'package:miaoban_app/app/app_controller.dart';
 import 'package:miaoban_app/core/models.dart';
-import 'package:miaoban_app/services/database_service.dart';
-import 'package:miaoban_app/services/expression_service.dart';
-import 'package:miaoban_app/services/media_service.dart';
-import 'package:miaoban_app/services/notification_service.dart';
+import 'package:miaoban_app/services/local/database_service.dart';
+import 'package:miaoban_app/services/media/expression_service.dart';
+import 'package:miaoban_app/services/media/media_service.dart';
+import 'package:miaoban_app/services/local/notification_service.dart';
 
 // 导航测试只覆盖 Widget；SQLite 持久化由独立测试验证。
 class EmptyDatabase extends DatabaseService {

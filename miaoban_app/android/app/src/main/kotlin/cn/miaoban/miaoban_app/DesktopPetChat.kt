@@ -10,13 +10,45 @@ import java.util.concurrent.Executors
 /** Authenticated desktop chat using the same backend, memory and cloud TTS as App calls. */
 class DesktopPetChat(private val result: (Reply?, String?) -> Unit) {
     data class Session(val base: String, val authorization: String)
-    data class Reply(val text: String, val emotion: String, val audio: ByteArray?, val audioError: Boolean)
+    data class Reply(
+        val text: String,
+        val emotion: String,
+        val audio: ByteArray?,
+        val audioError: Boolean,
+        val suggestion: SuggestedAction?,
+    )
+    enum class ActionRoute(val tool: String, val argument: String, val maxLength: Int) {
+        TRAVEL("native:travel_plan", "text", 3000),
+        REMINDER("native:reminder", "text", 2000),
+        MEMORY("native:memory_search", "question", 500),
+    }
+    class SuggestedAction private constructor(val route: ActionRoute, val text: String) {
+        companion object {
+            fun fromJson(data: JSONObject?): SuggestedAction? {
+                if (data?.opt("requires_confirmation") != true) return null
+                val route = when (data.opt("route")) {
+                    "travel_plan" -> ActionRoute.TRAVEL
+                    "reminder" -> ActionRoute.REMINDER
+                    "memory_search" -> ActionRoute.MEMORY
+                    else -> return null
+                }
+                val title = data.opt("title") as? String ?: return null
+                if (title.isBlank() || title.length > 80) return null
+                val arguments = data.optJSONObject("arguments") ?: return null
+                if (arguments.length() != 1) return null
+                val text = (arguments.opt(route.argument) as? String)?.trim() ?: return null
+                if (text.isBlank() || text.length > route.maxLength) return null
+                return SuggestedAction(route, text)
+            }
+        }
+    }
     private val executor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var session: Session? = null
     @Volatile private var generation = 0
     @Volatile private var connection: HttpURLConnection? = null
     @Volatile private var callId: String? = null
+    private var pendingSuggestion: SuggestedAction? = null
     var busy = false; private set
     private var closed = false
     private val voice = "longanlingxin_v3.1"
@@ -24,12 +56,14 @@ class DesktopPetChat(private val result: (Reply?, String?) -> Unit) {
     fun configure(next: Session?) {
         if (next == session) return
         generation++; connection?.disconnect(); session = next; callId = null; busy = false
+        pendingSuggestion = null
     }
     fun send(text: String, screen: ByteArray? = null): Boolean {
         if (busy || closed) return false
         val credentials = session
         if (credentials == null) { result(null, "请先打开 App 登录并连接 AI，再开启桌宠聊天"); return false }
         if (text.isBlank()) return false
+        pendingSuggestion = null
         busy = true
         val version = generation
         executor.execute {
@@ -63,11 +97,18 @@ class DesktopPetChat(private val result: (Reply?, String?) -> Unit) {
                     "multipart/form-data; boundary=$boundary"), Charsets.UTF_8))
                 if (version != generation) return@execute
                 val emotion = turn.optJSONObject("emotion")?.optString("emotion", "smile") ?: "smile"
+                val suggestion = if (screen != null) SuggestedAction.fromJson(turn.optJSONObject("suggested_action")) else null
                 var audioError = false
                 val audio = try { request(credentials, "/api/v1/companion/calls/$safeId/turns/${encode(turn.getString("id"))}/audio", "GET") }
                     catch (_: Exception) { audioError = true; null }
-                val reply = Reply(turn.getString("reply_text"), emotion, audio, audioError)
-                main.post { if (!closed && version == generation) { busy = false; result(reply, null) } }
+                val reply = Reply(turn.getString("reply_text"), emotion, audio, audioError, suggestion)
+                main.post {
+                    if (!closed && version == generation) {
+                        busy = false
+                        pendingSuggestion = suggestion
+                        result(reply, null)
+                    }
+                }
             } catch (e: Exception) {
                 val message = when (e) {
                     is java.net.SocketTimeoutException -> "AI 回复超时，请稍后重试"
@@ -78,6 +119,46 @@ class DesktopPetChat(private val result: (Reply?, String?) -> Unit) {
             }
         }
         return true
+    }
+
+    /** Called only from a user's click on the currently displayed suggestion. */
+    fun submitSuggestion(action: SuggestedAction, done: (Boolean) -> Unit): Boolean {
+        val credentials = session ?: return false
+        val currentCall = callId ?: return false
+        if (closed || busy || pendingSuggestion !== action) return false
+        // Do not re-submit after a timeout, since the server may have enqueued the job.
+        pendingSuggestion = null
+        busy = true
+        val version = generation
+        executor.execute {
+            if (closed || version != generation) return@execute
+            val success = try {
+                val input = JSONObject()
+                    .put("session_id", currentCall)
+                    .put("tool_id", action.route.tool)
+                    .put("arguments", JSONObject().put(action.route.argument, action.text))
+                    .put("confirmed", false)
+                val response = JSONObject(String(request(
+                    credentials, "/api/v1/harness/tools/execute", "POST",
+                    input.toString().toByteArray(Charsets.UTF_8),
+                ), Charsets.UTF_8))
+                response.opt("success") == true &&
+                    !response.optJSONObject("data")?.optString("job_id").isNullOrBlank()
+            } catch (_: Exception) {
+                false
+            }
+            main.post {
+                if (!closed && version == generation) {
+                    busy = false
+                    done(success)
+                }
+            }
+        }
+        return true
+    }
+
+    fun dismissSuggestion() {
+        pendingSuggestion = null
     }
     private fun encode(value: String) = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
     private fun request(s: Session, path: String, method: String, body: ByteArray? = null, contentType: String = "application/json"): ByteArray {

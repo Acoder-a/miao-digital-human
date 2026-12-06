@@ -1,61 +1,70 @@
-# MiaoHarness 改造与验证说明
+# MiaoHarness 与 LangGraph
 
-## 2026-10-21 验证补记
+MiaoHarness 负责账号上下文、决策路由、工具授权、执行校验和对外事件。LangGraph 在治理层内运行耗时业务，提供依赖调度、检查点、并发扇出和人工确认。现有模型和媒体客户端继续负责实际调用及用量统计。
 
-本轮已运行后端全套测试（44 项通过），MiaoHarness 定向测试在补入 Windows MCP UTF-8 用例后 13 项通过；Flutter 静态分析无问题、客户端测试 15 项通过。使用无私人内容的短指令实际调用 TypeSafe Jev 网关，曾收到一次 HTTP 503，后续调用成功返回 `bocha-jev-v1`、`reminder`、置信度并被当前适配器解析。演示 MCP 的 stdio 工具发现与中文搜索已验证。公网 `https://47.93.229.148` 的新 Harness 能力接口目前返回 404，说明公网后端尚未部署本版；本轮没有部署服务器。App 已加入后端版本检测与提示。以下“尚未验证”描述指首次代码交付时的状态；公网端到端与实体手机安装仍未验证。
+Flutter 文字对话支持显式 `mode: "chat"`，直接复用陪伴对话。实时陪伴继续使用独立的 WebSocket，LiveTalking 继续使用 WebRTC，两者不等待任务图。录音报告、漫画、待办、记忆和旅行规划走后台任务入口。
 
-APK 已打包为 `dist/miaoban-0.9.31-miaoharness-debug-arm64.apk`，版本 `0.9.31 (62)`，`arm64-v8a`，ZIP 内容校验通过；SHA-256 为 `248a24dcbb8111d52e5b552f1287d22d3c157546a15c288490bf28ba901c03c2`。这是调试签名安装包，实体设备当时未连接，未完成安装验证。Gradle 目前限定 `arm64-v8a`，未生成多 ABI 通用包。
+## 源码边界与运行时约束
 
-## 1. 当前工程
+HTTP 路由在 `miaoban/api/` 内注册。模型客户端位于 models，提示词位于 prompts。context 依据当前账号检索带来源的事实，并在字符预算内装配最近的完整问答。tools 提供原生 Skill 与 MCP 网关，agents 实现业务角色与旅行子图。runtime 管理状态、调度、审批、检查点与账本。realtime 独立处理实时陪伴，infra 提供配置、身份与存储。
 
-工程保留现有 Flutter Android 客户端、FastAPI 后端与 Verdure 3D 实验室。后端原有 TaskPlanner / TaskScheduler、素材、漫画、录音报告、待办、记忆、表情 Agent、SQLite 分账户存储、Qwen 对话与云端语音服务。本轮没有迁移数据库、改写通话 WebSocket、删除旧 API，也没有制作新 APK。视频 1080p/30FPS、数字人实时口型等并非本轮 Harness 实现范围。
+`HARNESS_MAX_EXTERNAL_CALLS` 设置单次任务外部调用上限，默认 96。`HARNESS_MAX_COST_CNY` 可选。设置后，费用未知或预留后超过上限的调用会在发送前被拒绝。SQLite 写事务同时预留额度和登记在途调用。供应商已受理但响应丢失时保留在途记录，恢复任务不会自动重发同一笔请求。已有产物优先从业务存储复用。显式重新提交产生新的任务 ID。
 
-## 2. 新架构
+`GET /api/v1/audit/events` 需要现有账号认证，支持 limit 和 after。客户端把响应里的 next_cursor 原样传入 after。游标绑定账号，错误或跨账号游标返回 400。审计只追加受控事件、摘要引用与计数，原文留在业务存储。旧任务 SSE 的数字游标协议继续使用。
 
-`Flutter → /api/v1/harness/events → AgentRuntime → DecisionProviderManager (Jev → rules) → AgentOrchestrator → ToolGateway → Native Skill / MCP`。聊天分支回用 CompanionChat + Qwen；耗时业务分支提交现有持久化 TaskScheduler，结果仍从任务中心的 `/api/v1/agent/jobs/{id}` 取得。EventBus、StateManager、SessionManager、PolicyEngine、ErrorRecovery 在 `miaoharness/core.py`。每次请求有超时；已有业务计划校验最多 32 步且接受配置更低上限。任务执行仍可通过原任务接口取消，运行时事件另有取消入口。异常不自动重放收费调用。
+## 从请求到业务图
 
-## 3. 文件改动
+1. `DecisionProviderManager` 为显式服务入口和短寒暄提供本地路径。其余短指令交给现有 `LLMClient.json()` 的 `settings.flash` 模型，仅传经过常见敏感片段过滤的当前指令。配置为空、本地文本模式、超时、结果无效或置信度不足时使用确定性规则。
+2. 结构化输出通过 Pydantic 严格校验。允许单一业务路由，也允许最多三个注册能力组成复合任务，子任务依赖使用从零开始的索引。模型可以要求补充关键信息，执行授权仍由应用和网关确定。
+3. `AgentOrchestrator` 通过 `ToolGateway` 分发原生 Skill。`PolicyEngine` 核对当前账号及写操作的明确确认。远程 MCP 必须在服务端注册，地图能力通过百度白名单调用。待办抽取只生成候选内容，用户确认后才保存实际待办。
+4. `TaskPlanner` 根据白名单构造步骤，`validate_plan()` 检查动作、依赖及环路。`StateGraph` 以 `Send` 派发依赖满足的步骤，调用已有 Agent。`ExecutionEvaluator` 核对实际产物和来源；可修复的结构问题走限次修复，错误反馈只保留受控摘要。
 
-- 新增 `backend/miaoban/miaoharness/` 下的 `core.py`、`decision.py`、`skills.py`、`mcp.py`、`gateway.py`、`persona.py`、`memory.py`、`demo_mcp.py`。
-- 修改 `backend/miaoban/config.py`、`jev.py`、`api.py`、`backend/.env.example`、`backend/tests/test_harness.py` 和 Flutter `lib/services/backend_service.dart`。
-- 旧文档 `docs/0.9.30-agent-harness-jev.md` 已标注为历史说明。
+## 任务保存、恢复与审批
 
-## 4. Jev 网关
+- 每个登录账号在独立数据目录使用 `langgraph_checkpoints.db`。`AsyncSqliteSaver` 在任务执行期间打开，以任务 UUID 作为 `thread_id`，结束后关闭连接。图状态仅保留任务和产物引用、计数及安全状态，原文和实际业务产物留在账号原有存储。
+- 步骤结果继续投影到原 `jobs` 表，旧任务详情、轮询及取消接口可继续使用。服务重启时仍在运行的任务标为中断，等待用户操作。
+- 配置了图像付费通道或漫画任务至少有四次图像编辑时，以 `interrupt()` 暂停并展示图片数量。费用无法确认时以空值表示。任务状态为 `waiting_confirmation`，需要用户明确批准才能继续。组合旅行和云端录音转写也在相应供应商已配置时请求确认。
+- 显式 `resume` 从检查点续跑并复用已完成的工作。旧 `retry` 保留重新提交的语义。若供应商已经处理请求但连接中断，系统无法保证供应商端的调用恰好一次。
 
-唯一配置入口是 `Settings.from_env()`。服务端环境变量为 `JEV_ENABLED`、`JEV_API_URL`、`JEV_MODEL`、`JEV_GATEWAY_API_KEY`、`JEV_TIMEOUT_SECONDS`、`JEV_MAX_RETRIES`、`JEV_CONFIDENCE_THRESHOLD`。示例文件只含占位符，密钥不能进入 Flutter、Git 或日志。即使 `.env.example` 示例启用，实际环境默认关闭；需要管理员显式设置密钥和启用。当前代码只发最长 240 字的脱敏短指令，不发送任务 payload、录音、照片、转写或记忆原文。超过长度直接走规则回退。Jev 的 Choice、Score、Noul 分开解析；Noul 概率不作为授权。HTTP、超时、模型不一致、格式异常和低置信度均回退。本轮没有调用真实网关，TypeSafe 中转实际字段仍需用非敏感样例校准 `parse_jev_response()`。`JEV_MAX_RETRIES` 保留配置，但当前实现零自动重试以避免扣费重复。
+## 端点与事件
 
-## 5. Native Skill 和 MCP 注册
+以下路径以 `/api/v1` 为前缀，均沿用现有鉴权。
 
-`build_native_skills()` 包装现有业务为 reminder、memory_search、meeting_summary、anime_image、photo_search、emotion_expression。`SkillRegistry.register()` 传入稳定 ID、版本、Pydantic 输入输出模型、权限和 async execute；`set_enabled()` 可停用。提醒 Skill **仅生成建议**，实际确认仍走现有 `/api/v1/tasks/{id}/confirm`，没有由 Jev 自动创建提醒。照片搜索只返回当前账户元数据。
+| 端点 | 行为 |
+| --- | --- |
+| `POST /harness/events` | 提交意图或文字对话，`mode` 支持 `auto`、`chat`，默认自动。聊天可提供最近完整问答，最多 12 条。 |
+| `GET /harness/capabilities` | 查询原生技能、允许的 MCP 服务和人物配置。 |
+| `POST /harness/tools/execute` | 通过工具网关调用已注册且已授权的能力。 |
+| `GET /agent/jobs/{job_id}` | 查询原任务状态、步骤和产物。 |
+| `POST /agent/jobs/{job_id}/resume` | 阐明用户是否批准等待中的任务，例如 `{"approved":true}`。已失败或重启中断的任务可显式继续。 |
+| `GET /agent/jobs/{job_id}/events` | 通过 SSE 订阅当前账号的任务事件。支持 `Last-Event-ID` 和 `after` 游标续读。 |
+| `POST /travel/plans/{id}/resume` | 继续已中断的旅行规划，复用已保存的地点及交通结果。 |
+| `GET /companion/proactive-check` | 读取当前账号由真实来源触发的关怀提示。 |
+| `POST /chronicles/generate` | 按当前账号的媒体、报告、记忆或旅行来源 ID 生成生活手账。 |
+| `GET /chronicles/{job_id}` | 读取手账状态及来源引用。 |
+| `GET /chronicles/{job_id}/file` | 下载已验证的 Word 手账。 |
 
-MCP 用服务端 `MCPServerConfig` 白名单注册，工具 ID 形如 `mcp:knowledge_demo:search_knowledge`；原生 Skill ID 形如 `native:photo_search`。当前默认仅注册 `knowledge_demo`，只提供公开帮助的只读搜索，不读取个人记忆。客户端支持 stdio JSON-RPC 和 Streamable HTTP 的 JSON/SSE 响应、`initialize`、`tools/list`、`tools/call`、参数基础类型校验、超时和按次重连。远程配置仅允许 HTTPS。复杂 JSON Schema（如 oneOf、嵌套约束）、SSE 会话恢复和更多协议版本尚未验证；接入具体第三方 MCP Server 前需按其实际协议补足。MCP 工具也必须经 `ToolGateway` 的白名单与权限判定。写工具即使在白名单内，也需要客户端单独发送确认标志；模型路由不能设置该标志。
+任务事件包含 `run_started`、`route_decided`、`step_started`、`step_verified`、`step_retrying`、`interrupt_required`、`state_delta`、`expression_event`、`run_completed`、`run_failed` 等。返回的是面向状态展示的摘要。客户端漫画页和任务中心使用现有轮询及新版审批接口，等待审批或结束时，SSE 消费者可按游标重连。
 
-## 6. Flutter 通信
+桌宠在用户授权的视觉轮次中，根据用户明确说出的请求显示旅行、待办或记忆检索建议。到达客户端的建议不触发任务，旅行草稿还需确认生成。
 
-现有 `BackendService` 增加 `harnessCapabilities()`、`sendHarnessEvent()`、`executeHarnessTool()`。所有请求仍使用现有用户 Bearer / 应用 token。事件响应包含 `state/route/message/result/expression/provider`；`result.job_id` 存在时继续轮询既有任务接口。`expression.play` 是可序列化的展示事件，播放与高频动画留在客户端。当前尚未把新接口挂进具体 Flutter 页面，现有页面继续使用原服务接口，避免回归。新通话语音链路也没有切到 Jev。
+## 账号会话、记忆和关怀
 
-## 7. 状态与缺口
+普通会话在当前账号数据库持久化最近若干轮，客户端显式历史仍按既有约定只参与当次对话。录音报告和通话结束时从可核对资料抽取有限类型的时序事实。事实保留来源和起止有效期，同一实体属性变化后可区分当前与历史值。
 
-已写入：结构化决策和规则回退、现有业务 Skill 包装、统一工具入口、按账户运行时、只读 MCP 示例、Persona 包及 FlutterAdapter 协议、SessionMemory 与现有 SQLite 检索适配。
+检索优先使用 SQLite FTS5 trigram，并覆盖短词查找。配置兼容的本地嵌入模型及可加载的 `sqlite-vec` 时可以结合向量排序。缺少模型或扩展时使用词法检索，不自动下载模型。主动关怀只从当前账号已存在的旅行、待办或带日期的复诊记录，以及近期会话情绪中选取触发源。它给出轻关怀和来源跳转，不自动发送消息或变更计划。
 
-尚未完成：新 Harness 专属前端页面与确认 UI、Jev 网关真实返回字段校准、通用 Qwen 决策回退、可配置外部 MCP 服务管理界面、MCP 完整协议兼容、长期记忆跨会话的自动摘要、桌宠/数字人实体适配器。现有陪伴通话和原业务 API 保持原流程。功能均未在本轮运行验证。
+## 配置与验证
 
-## 8. Windows PowerShell 手动验证（由用户自行执行）
+服务端从 `Settings.from_env()` 读取配置。路由复用现有 `QNAI_API_KEY` 和 `MODEL_FLASH`，`MIAOBAN_ROUTER_TIMEOUT_SECONDS` 默认 8 秒，`MIAOBAN_ROUTER_CONFIDENCE_THRESHOLD` 默认 0.75。`HARNESS_MAX_STEPS`、`HARNESS_TIMEOUT_SECONDS` 保留。`MIAOBAN_MEMORY_EMBEDDING_MODEL` 可指向已准备的本地模型目录。地图密钥通过服务端 `BAIDU_MAPS_API_KEY` 配置。`backend/.env.example` 只含示例和占位项。
+
+在仓库根目录安装后端依赖后运行：
 
 ```powershell
-cd E:\毕设设计\backend
-Copy-Item .env.example .env
-# 编辑 .env，并仅在本机填入自己的 JEV_GATEWAY_API_KEY 与应用 token。
-python -m pytest tests/test_harness.py -q
-python -m uvicorn miaoban.api:app --host 127.0.0.1 --port 8000
+python -m pip install -r backend/requirements.txt
+python -m pytest backend/tests
+python backend/evals/run_eval.py --offline
+python scripts/verify/check_harness_contract.py
 ```
 
-如果本机通过 `main:app` 启动，请沿用现有项目脚本；上面的启动模块需以实际入口为准。带认证调用 `GET /api/v1/harness/capabilities`，然后 `POST /api/v1/harness/events`，JSON 示例：`{"session_id":"manual-1","text":"你好","payload":{}}`。会议任务应提供当前账户已上传的 `recording_id`。通过 `POST /api/v1/harness/mcp/knowledge_demo/discover` 发现演示工具，再调用 `/api/v1/harness/tools/execute`，参数 `{"session_id":"manual-1","tool_id":"mcp:knowledge_demo:search_knowledge","arguments":{"query":"报告"}}`。不要把密钥放到请求体或聊天消息里。
-
-## 9. 离线 Mock
-
-`backend/tests/test_harness.py` 中的 httpx.MockTransport 和 MockDecisionProvider 可覆盖网关请求、低置信度、服务故障、错误模型、Noul 分离与权限边界，不连接或消费真实 Jev。先用 Mock 跑通，之后由管理员自行决定是否用测试密钥调用真实服务。当前未执行这些测试。
-
-## 10. 扩展顺序
-
-先依据真实但去敏的网关样例校准解析器；再让 Flutter 任务中心使用新事件入口并增加明确的写操作确认；然后补 MCP 协议一致性、持久化 Session/Episodic 记忆与更多 Persona；最后将桌宠和数字人载体实现为相同 EmbodimentAdapter。低延迟通话与动画继续走现有直接通道，不应被 Jev 请求阻塞。
+离线验收覆盖路由和权限、审批、断点恢复、旅行重规划、记忆更新以及 API 隔离。真实模型、地图、公网部署及数字人真机效果需在相应环境单独验证。历史版本见 [原路由方案归档](archive/0.9.30-agent-harness-jev.md)。

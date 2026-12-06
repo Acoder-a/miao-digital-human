@@ -1,20 +1,22 @@
-"""只使用合成测试数据，不连接 MCP、Qwen/Jev 或启动 FastAPI 服务。"""
+"""只使用合成测试数据，不连接 MCP、Qwen 或启动 FastAPI 服务。"""
 import asyncio
 import json
 import tempfile
 import unittest
 import httpx
+from datetime import date, timedelta
 from unittest.mock import patch, AsyncMock
 from pathlib import Path
 from types import SimpleNamespace
 
-from miaoban.store import Store
-from miaoban.miaoharness.gateway import ToolContext, ToolResult
-from miaoban.travel.engines import RouteOptimizationEngine, opening_slot
-from miaoban.travel.models import TravelError, TravelPreferences, TravelRequest
-from miaoban.travel.provider import BaiduMapsMCPProvider, poi_from
-from miaoban.travel.renderer import TravelMapRenderer
-from miaoban.travel.service import TravelPlanningSkill
+from miaoban.infra.store import Store
+from miaoban.tools.gateway import ToolContext, ToolResult
+from miaoban.runtime.policy import PolicyEngine
+from miaoban.agents.travel.engines import RouteOptimizationEngine, opening_slot
+from miaoban.agents.travel.models import TravelError, TravelPreferences, TravelRequest
+from miaoban.agents.travel.provider import BaiduMapsMCPProvider, poi_from
+from miaoban.agents.travel.renderer import TravelMapRenderer
+from miaoban.agents.travel.service import TravelPlanningSkill
 
 
 def poi(uid, lng=116.4, lat=39.9):
@@ -25,11 +27,118 @@ class FakeGateway:
     def __init__(self, response):
         self.response = response
         self.mcp = SimpleNamespace(allowlist={"baidu_maps": object()})
+        self.policy = PolicyEngine()
     async def execute(self, *_):
         return ToolResult(True, {"content": [{"type": "text", "text": json.dumps(self.response)}]}, duration_ms=5)
 
 
 class TravelOfflineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_replan_uses_verified_candidates_and_resume_reuses_routes(self):
+        candidates = [poi(str(i), 116.4 + i * .001) for i in range(7)]
+        candidates[1]["opening_hours"] = "06:00-08:00"
+        candidates[4]["opening_hours"] = "06:00-08:00"
+        provider = SimpleNamespace(
+            search=AsyncMock(side_effect=lambda query, *_: candidates if query == "旅游景点" else []),
+            detail=AsyncMock(),
+            geocode_city=AsyncMock(return_value=None),
+            route=AsyncMock(side_effect=lambda start, end, mode: None if end["id"] == "2" else {
+                "mode": mode, "distance_m": 800, "duration_s": 600, "source": "合成地图夹具"}),
+            invoke=AsyncMock(side_effect=[TravelError("测试天气故障"), {"result": {"forecasts": []}}]),
+        )
+        with tempfile.TemporaryDirectory() as root:
+            events = AsyncMock()
+
+            def service(account):
+                path = Path(root) / account
+                settings = SimpleNamespace(data_dir=path, api_key="", travel_font_path="")
+                return TravelPlanningSkill(settings, Store(path / "db.sqlite"), None, FakeGateway({}),
+                    event_callback=events)
+
+            primary = service("first")
+            request = TravelRequest(destination="测试城市", start_date=date.today() + timedelta(days=1),
+                budget=1500, days=1)
+            context = ToolContext("first", "one")
+            with patch("miaoban.agents.travel.service.BaiduMapsMCPProvider", return_value=provider), patch(
+                "miaoban.agents.travel.workflow.TravelMapRenderer.render", return_value={"render_version": TravelMapRenderer.version}
+            ) as render:
+                job = await primary.execute(request, context)
+                await primary.running[job.job_id]
+                failed = primary.get(job.job_id)
+                self.assertEqual(failed["state"], "failed")
+                self.assertEqual(failed["failed_stage"], "正在查询天气")
+                day = failed["days"][0]
+                self.assertEqual([p["id"] for p in day["stops"]], ["0", "3", "5"])
+                self.assertEqual([(leg["from_id"], leg["to_id"]) for leg in day["legs"]], [("0", "3"), ("3", "5")])
+                self.assertEqual([s["title"] for s in failed["stages"]].count("正在用已检索地点调整行程"), 2)
+                self.assertEqual(render.call_count, 0)
+                initial_map_calls = (provider.search.await_count, provider.detail.await_count, provider.route.await_count)
+                async with primary.checkpoints.session() as saver:
+                    cfg = {"configurable": {"thread_id": primary._thread(job.job_id)}}
+                    checkpoint = await saver.aget_tuple(cfg)
+                    self.assertIsNotNone(checkpoint)
+                    self.assertNotIn("测试城市", repr(checkpoint))
+                    self.assertNotIn(candidates[0]["name"], repr(checkpoint))
+                primary = service("first")
+                foreign = service("second")
+                with self.assertRaises(KeyError):
+                    await foreign.resume(job.job_id, ToolContext("second", "two"))
+                self.assertEqual(provider.invoke.await_count, 1)
+                await primary.resume(job.job_id, context)
+                await primary.running[job.job_id]
+                self.assertEqual(primary.get(job.job_id)["state"], "completed")
+                self.assertEqual(provider.invoke.await_count, 2)
+                self.assertEqual((provider.search.await_count, provider.detail.await_count,
+                    provider.route.await_count), initial_map_calls)
+                self.assertEqual(render.call_count, 1)
+                kinds = [event.args[1] for event in events.await_args_list]
+                self.assertEqual(kinds[0], "run_started")
+                self.assertEqual(kinds.count("step_retrying"), 2)
+                self.assertIn("run_failed", kinds)
+                self.assertEqual(kinds[-1], "run_completed")
+                self.assertNotIn(candidates[0]["name"], repr(events.await_args_list))
+                await primary.delete(job.job_id)
+                async with primary.checkpoints.session() as saver:
+                    self.assertIsNone(await saver.aget_tuple(cfg))
+
+    async def test_map_resume_skips_succeeded_weather_and_already_rendered_days(self):
+        candidates = [poi(str(i), 116.4 + i * .001) for i in range(6)]
+        provider = SimpleNamespace(
+            search=AsyncMock(side_effect=lambda query, *_: candidates if query == "旅游景点" else []),
+            detail=AsyncMock(), geocode_city=AsyncMock(return_value=None),
+            route=AsyncMock(side_effect=lambda start, end, mode: {
+                "mode": mode, "distance_m": 800, "duration_s": 600, "source": "合成地图夹具"}),
+            invoke=AsyncMock(return_value={"result": {"forecasts": []}}),
+        )
+        renders = []
+
+        def render(plan, day, path, background):
+            renders.append(day["day"])
+            if renders == [1, 2]:
+                raise ValueError("测试绘制失败")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            return {"render_version": TravelMapRenderer.version}
+
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            settings = SimpleNamespace(data_dir=path, api_key="", travel_font_path="")
+            service = TravelPlanningSkill(settings, Store(path / "db.sqlite"), None, FakeGateway({}))
+            request = TravelRequest(destination="测试城市", start_date=date.today() + timedelta(days=1),
+                budget=1500, days=2)
+            with patch("miaoban.agents.travel.service.BaiduMapsMCPProvider", return_value=provider), patch(
+                "miaoban.agents.travel.workflow.TravelMapRenderer.render", side_effect=render
+            ), patch.object(service, "scene_background", new_callable=AsyncMock, return_value=None) as scene:
+                context = ToolContext("account", "test")
+                job = await service.execute(request, context)
+                await service.running[job.job_id]
+                self.assertEqual(service.get(job.job_id)["failed_stage"], "正在绘制旅行手账地图")
+                await service.resume(job.job_id, context)
+                await service.running[job.job_id]
+                self.assertEqual(service.get(job.job_id)["state"], "completed")
+                self.assertEqual(renders, [1, 2, 2])
+                self.assertEqual(provider.invoke.await_count, 1)
+                scene.assert_awaited_once()
+
     async def test_intercity_uses_selected_date_without_exposing_key(self):
         seen = []
         def respond(request):
@@ -37,14 +146,24 @@ class TravelOfflineTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"status": 0, "result": {"routes": []}})
         client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         audit = []
-        provider = BaiduMapsMCPProvider(None, None, audit, lambda: None, api_key="private-test-key")
-        with patch("miaoban.travel.provider.httpx.AsyncClient", return_value=client):
+        from miaoban.tools.gateway import ToolContext, ToolGateway
+        from miaoban.tools.registry import SkillRegistry
+        from types import SimpleNamespace
+        gateway = ToolGateway(SkillRegistry(), SimpleNamespace(allowlist={"baidu_maps": object()}))
+        provider = BaiduMapsMCPProvider(gateway, ToolContext("alice", "plan"), audit, lambda: None,
+                                        api_key="private-test-key")
+        with patch("miaoban.agents.travel.provider.httpx.AsyncClient", return_value=client):
+            provider.context = ToolContext("", "no-account")
+            with self.assertRaises(TravelError):
+                await provider._intercity_request(poi("a"), poi("b"), "2026-10-31", "飞机")
+            self.assertEqual(seen, [])
+            provider.context = ToolContext("alice", "plan")
             await provider._intercity_request(poi("a"), poi("b"), "2026-10-31", "飞机")
         self.assertEqual(seen[0].url.path, "/direction/v2/transit")
         self.assertEqual(seen[0].url.params["departure_date"], "20261031")
         self.assertEqual(seen[0].url.params["trans_type_intercity"], "1")
         self.assertNotIn("private-test-key", json.dumps(audit))
-        self.assertTrue(audit[0]["success"])
+        self.assertTrue(audit[-1]["success"])
 
     async def test_flight_options_keep_dates_and_reject_train_fallback(self):
         provider = BaiduMapsMCPProvider(None, None, [], lambda: None)
@@ -84,7 +203,7 @@ class TravelOfflineTests(unittest.IsolatedAsyncioTestCase):
                 raise AttributeError("private-provider-token-must-not-leak")
             service.build = broken
             plan = {"id": "failed-plan", "state": "running", "stage": "正在搜索真实景点"}
-            with self.assertLogs("miaoban.travel.service", level="ERROR") as logs:
+            with self.assertLogs("miaoban.agents.travel.service", level="ERROR") as logs:
                 await service.run(plan, TravelRequest(), None)
             saved = service.get(plan["id"])
             self.assertEqual(saved["state"], "failed")
@@ -200,13 +319,13 @@ class TravelOfflineTests(unittest.IsolatedAsyncioTestCase):
     async def test_generated_scene_rejects_detected_text_and_ocr_failure(self):
         from unittest.mock import patch
         from subprocess import CompletedProcess, CalledProcessError
-        with patch("miaoban.travel.service.subprocess.run",
+        with patch("miaoban.agents.travel.service.subprocess.run",
                    return_value=CompletedProcess([], 0, "some unwanted label", "")):
             self.assertTrue(TravelPlanningSkill._scene_has_text(Path("scene.png")))
-        with patch("miaoban.travel.service.subprocess.run",
+        with patch("miaoban.agents.travel.service.subprocess.run",
                    return_value=CompletedProcess([], 0, "", "")):
             self.assertFalse(TravelPlanningSkill._scene_has_text(Path("scene.png")))
-        with patch("miaoban.travel.service.subprocess.run", side_effect=CalledProcessError(1, [])):
+        with patch("miaoban.agents.travel.service.subprocess.run", side_effect=CalledProcessError(1, [])):
             self.assertTrue(TravelPlanningSkill._scene_has_text(Path("scene.png")))
 
     async def test_map_uses_distinct_landmark_art_and_separates_coincident_pins(self):

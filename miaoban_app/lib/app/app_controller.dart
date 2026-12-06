@@ -10,16 +10,16 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/models.dart';
-import '../services/audio_service.dart';
-import '../services/backend_config.dart';
-import '../services/backend_discovery.dart';
-import '../services/backend_service.dart';
-import '../services/camera_service.dart';
-import '../services/database_service.dart';
-import '../services/device_adapter.dart';
-import '../services/expression_service.dart';
-import '../services/media_service.dart';
-import '../services/notification_service.dart';
+import '../services/media/audio_service.dart';
+import '../services/api/backend_config.dart';
+import '../services/api/backend_discovery.dart';
+import '../services/api/backend_service.dart';
+import '../services/media/camera_service.dart';
+import '../services/local/database_service.dart';
+import '../services/media/device_adapter.dart';
+import '../services/media/expression_service.dart';
+import '../services/media/media_service.dart';
+import '../services/local/notification_service.dart';
 
 typedef BackendServiceFactory = BackendService Function(
   String url, {

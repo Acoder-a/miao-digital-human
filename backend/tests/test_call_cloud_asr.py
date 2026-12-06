@@ -5,7 +5,7 @@ import wave
 
 import httpx
 
-from miaoban.cloud_speech import CloudCompanionSpeech
+from miaoban.models.tts import CloudCompanionSpeech
 
 
 def _sample(tmp_path):

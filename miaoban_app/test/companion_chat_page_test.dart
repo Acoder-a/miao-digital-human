@@ -7,12 +7,12 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:miaoban_app/app/app_controller.dart';
 import 'package:miaoban_app/features/assistant/companion_chat_page.dart';
-import 'package:miaoban_app/features/gallery/companion_robot_panel.dart';
-import 'package:miaoban_app/services/backend_service.dart';
-import 'package:miaoban_app/services/database_service.dart';
-import 'package:miaoban_app/services/expression_service.dart';
-import 'package:miaoban_app/services/media_service.dart';
-import 'package:miaoban_app/services/notification_service.dart';
+import 'package:miaoban_app/features/companion/companion_robot_panel.dart';
+import 'package:miaoban_app/services/api/backend_service.dart';
+import 'package:miaoban_app/services/local/database_service.dart';
+import 'package:miaoban_app/services/media/expression_service.dart';
+import 'package:miaoban_app/services/media/media_service.dart';
+import 'package:miaoban_app/services/local/notification_service.dart';
 
 class _ChatBackend extends BackendService {
   _ChatBackend() : super('http://127.0.0.1');

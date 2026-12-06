@@ -5,8 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:miaoban_app/core/models.dart';
-import 'package:miaoban_app/services/database_service.dart';
-import 'package:miaoban_app/services/media_service.dart';
+import 'package:miaoban_app/services/local/database_service.dart';
+import 'package:miaoban_app/services/media/media_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

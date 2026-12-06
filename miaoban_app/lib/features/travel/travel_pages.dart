@@ -10,7 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../app/app_controller.dart';
-import '../../services/travel_service.dart';
+import '../../services/api/travel_service.dart';
 
 const _ink = Color(0xff345f78);
 const _muted = Color(0xff647987);

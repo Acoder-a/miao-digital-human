@@ -59,6 +59,9 @@
 
 # Models, datasets, recordings and generated media
 **/models/
+!/backend/miaoban/models/
+/backend/miaoban/models/*
+!/backend/miaoban/models/*.py
 **/datasets/
 **/_test_audio/
 **/_test_storage/
@@ -110,3 +113,12 @@
 /docs/travel-validation/
 /docs/qa/
 /docs/asset_previews/
+
+# README architecture diagrams
+!/docs/architecture/*.png
+
+# Bundled city illustrations used by the travel map renderer
+!/backend/assets/travel_scenes/*.png
+
+# Local aggregate source export may include private workstation data.
+/repomix-output.txt

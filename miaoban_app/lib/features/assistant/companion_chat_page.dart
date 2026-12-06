@@ -5,9 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/app_controller.dart';
-import '../../services/backend_service.dart';
-import '../../services/companion_chat_history.dart';
-import '../gallery/companion_robot_panel.dart';
+import '../../services/api/backend_service.dart';
+import '../../services/local/companion_chat_history.dart';
+import '../companion/companion_robot_panel.dart';
 
 class CompanionChatPage extends StatelessWidget {
   const CompanionChatPage({super.key});

@@ -9,7 +9,7 @@ import 'package:video_player/video_player.dart';
 import 'package:miaoban_app/main.dart';
 import 'package:miaoban_app/app/app.dart';
 import 'package:miaoban_app/core/models.dart';
-import 'package:miaoban_app/services/database_service.dart';
+import 'package:miaoban_app/services/local/database_service.dart';
 import 'package:go_router/go_router.dart';
 
 void main() {

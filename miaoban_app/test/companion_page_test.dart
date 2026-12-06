@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:miaoban_app/features/gallery/companion_page.dart';
-import 'package:miaoban_app/services/backend_service.dart';
+import 'package:miaoban_app/features/companion/companion_page.dart';
+import 'package:miaoban_app/services/api/backend_service.dart';
 
 void main() {
   testWidgets(

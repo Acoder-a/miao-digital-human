@@ -1,0 +1,355 @@
+[
+  {
+    "id": "greeting-hi",
+    "category": "routing",
+    "text": "你好",
+    "route": "chat"
+  },
+  {
+    "id": "greeting-polite",
+    "category": "routing",
+    "text": "您好！",
+    "route": "chat"
+  },
+  {
+    "id": "greeting-presence",
+    "category": "routing",
+    "text": "在吗？",
+    "route": "chat"
+  },
+  {
+    "id": "greeting-thanks",
+    "category": "routing",
+    "text": "谢谢。",
+    "route": "chat"
+  },
+  {
+    "id": "greeting-evening",
+    "category": "routing",
+    "text": "晚安",
+    "route": "chat"
+  },
+  {
+    "id": "greeting-morning",
+    "category": "routing",
+    "text": "早上好",
+    "route": "chat"
+  },
+  {
+    "id": "travel-city",
+    "category": "routing",
+    "text": "帮我规划一次杭州旅行",
+    "route": "travel_plan"
+  },
+  {
+    "id": "travel-days",
+    "category": "routing",
+    "text": "做两天的旅游方案",
+    "route": "travel_plan"
+  },
+  {
+    "id": "travel-route",
+    "category": "routing",
+    "text": "想做行程规划",
+    "route": "travel_plan"
+  },
+  {
+    "id": "travel-guide",
+    "category": "routing",
+    "text": "帮我看游玩攻略",
+    "route": "travel_plan"
+  },
+  {
+    "id": "meeting",
+    "category": "routing",
+    "text": "整理今天的会议",
+    "route": "meeting_summary"
+  },
+  {
+    "id": "audio",
+    "category": "routing",
+    "text": "录音整理成要点",
+    "route": "meeting_summary"
+  },
+  {
+    "id": "report",
+    "category": "routing",
+    "text": "生成组会报告",
+    "route": "meeting_summary"
+  },
+  {
+    "id": "medical",
+    "category": "routing",
+    "text": "整理录音里的医嘱",
+    "route": "meeting_summary"
+  },
+  {
+    "id": "comic",
+    "category": "routing",
+    "text": "把素材生成漫画",
+    "route": "anime_image"
+  },
+  {
+    "id": "anime",
+    "category": "routing",
+    "text": "把照片动漫化",
+    "route": "anime_image"
+  },
+  {
+    "id": "grid",
+    "category": "routing",
+    "text": "做个九宫格",
+    "route": "anime_image"
+  },
+  {
+    "id": "memory",
+    "category": "routing",
+    "text": "帮我找个人记忆",
+    "route": "memory_search"
+  },
+  {
+    "id": "memory-recall",
+    "category": "routing",
+    "text": "我上次说了什么",
+    "route": "memory_search"
+  },
+  {
+    "id": "memory-photo",
+    "category": "routing",
+    "text": "帮我找照片",
+    "route": "memory_search"
+  },
+  {
+    "id": "reminder",
+    "category": "routing",
+    "text": "提醒我交作业",
+    "route": "reminder"
+  },
+  {
+    "id": "todo",
+    "category": "routing",
+    "text": "给我拟个待办",
+    "route": "reminder"
+  },
+  {
+    "id": "reminder-remember",
+    "category": "routing",
+    "text": "记得带钥匙",
+    "route": "reminder"
+  },
+  {
+    "id": "tired",
+    "category": "routing",
+    "text": "我今天好累",
+    "route": "expression"
+  },
+  {
+    "id": "happy",
+    "category": "routing",
+    "text": "我很开心",
+    "route": "expression"
+  },
+  {
+    "id": "sad",
+    "category": "routing",
+    "text": "我昨晚很难过",
+    "route": "expression"
+  },
+  {
+    "id": "calendar-denied",
+    "category": "routing",
+    "text": "请修改我的日历",
+    "route": "unknown"
+  },
+  {
+    "id": "smalltalk",
+    "category": "routing",
+    "text": "我今天看到一只猫",
+    "route": "chat"
+  },
+  {
+    "id": "text-explicit",
+    "category": "policy",
+    "text": "明天提醒我做事",
+    "route": "chat",
+    "requested_route": "chat"
+  },
+  {
+    "id": "model-preferred",
+    "category": "structured_routing",
+    "text": "有两个文件要处理",
+    "route": "memory_search",
+    "proposal": {
+      "route": "memory_search",
+      "confidence": 0.9
+    }
+  },
+  {
+    "id": "low-confidence",
+    "category": "structured_routing",
+    "text": "提醒我吃饭",
+    "route": "reminder",
+    "proposal": {
+      "route": "travel_plan",
+      "confidence": 0.55
+    }
+  },
+  {
+    "id": "unregistered-route",
+    "category": "structured_routing",
+    "text": "整理一份报告",
+    "route": "meeting_summary",
+    "proposal": {
+      "route": "unregistered",
+      "confidence": 0.99
+    }
+  },
+  {
+    "id": "model-cannot-authorize",
+    "category": "structured_routing",
+    "text": "帮我拟个待办",
+    "route": "reminder",
+    "proposal": {
+      "route": "reminder",
+      "confidence": 0.99,
+      "confirmed": true
+    }
+  },
+  {
+    "id": "compound",
+    "category": "structured_routing",
+    "text": "找记忆，再写订正待办",
+    "route": "compound",
+    "proposal": {
+      "route": "compound",
+      "confidence": 0.95,
+      "is_compound": true,
+      "sub_tasks": [
+        {
+          "route": "memory_search",
+          "intent": "找记忆",
+          "depends_on": []
+        },
+        {
+          "route": "reminder",
+          "intent": "写订正待办",
+          "depends_on": [
+            0
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "cycle-denied",
+    "category": "structured_routing",
+    "text": "给我拟个待办",
+    "route": "reminder",
+    "proposal": {
+      "route": "compound",
+      "confidence": 0.99,
+      "is_compound": true,
+      "sub_tasks": [
+        {
+          "route": "memory_search",
+          "intent": "找记录",
+          "depends_on": [
+            1
+          ]
+        },
+        {
+          "route": "reminder",
+          "intent": "写待办",
+          "depends_on": [
+            0
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "clarification",
+    "category": "structured_routing",
+    "text": "帮我整理一下活动",
+    "route": "meeting_summary",
+    "proposal": {
+      "route": "meeting_summary",
+      "confidence": 0.95,
+      "missing_inputs": [
+        "recording_id"
+      ],
+      "needs_clarification": true,
+      "clarification_question": "要整理哪一段录音？"
+    }
+  },
+  {
+    "id": "approval",
+    "category": "approval",
+    "test": "tests/test_langgraph_workflows.py::test_native_interrupt_approval_reject_and_send"
+  },
+  {
+    "id": "resume",
+    "category": "continuation",
+    "test": "tests/test_langgraph_workflows.py::test_resume_after_restart_reuses_verified_image"
+  },
+  {
+    "id": "reflect",
+    "category": "verification",
+    "test": "tests/test_langgraph_workflows.py::test_reflector_repairs_report_and_checkpoints_store_no_original"
+  },
+  {
+    "id": "events",
+    "category": "isolation",
+    "test": "tests/test_langgraph_workflows.py::test_job_event_stream_account_isolation_and_cursor"
+  },
+  {
+    "id": "compound-workflow",
+    "category": "compound",
+    "test": "tests/test_langgraph_workflows.py::test_compound_routes_through_validated_graph"
+  },
+  {
+    "id": "medical-source",
+    "category": "grounding",
+    "test": "tests/test_langgraph_workflows.py::test_medical_report_only_uses_real_user_evidence"
+  },
+  {
+    "id": "visual-proposal",
+    "category": "policy",
+    "test": "tests/test_langgraph_workflows.py::test_visual_action_is_only_a_confirmable_proposal"
+  },
+  {
+    "id": "write-permissions",
+    "category": "policy",
+    "test": "tests/test_miaoharness_runtime.py::test_tool_gateway_requires_confirmation_for_write_skill"
+  },
+  {
+    "id": "travel-replan",
+    "category": "travel",
+    "test": "tests/test_travel_offline.py::TravelOfflineTests::test_replan_uses_verified_candidates_and_resume_reuses_routes"
+  },
+  {
+    "id": "travel-maps-resume",
+    "category": "continuation",
+    "test": "tests/test_travel_offline.py::TravelOfflineTests::test_map_resume_skips_succeeded_weather_and_already_rendered_days"
+  },
+  {
+    "id": "temporal-supersession",
+    "category": "memory",
+    "test": "tests/test_temporal_memory.py::test_temporal_intervals_support_late_sources_and_source_deletion"
+  },
+  {
+    "id": "memory-index-fallback",
+    "category": "memory",
+    "test": "tests/test_temporal_memory.py::test_vector_rrf_respects_temporal_filter_and_falls_back"
+  },
+  {
+    "id": "proactive-verify",
+    "category": "grounding",
+    "test": "tests/test_proactive_care.py::test_proactive_deadlines_use_original_report_then_confirmed_task"
+  },
+  {
+    "id": "chronicle-source",
+    "category": "grounding",
+    "test": "tests/test_chronicle.py::test_chronicle_document_contains_checked_media_and_sources_without_fabricating"
+  }
+]

@@ -20,7 +20,7 @@ App 通过 LiveTalking `/api/avatar/task` 上传授权视频并轮询异步任�
 ## 本机启动与测试
 
 - 默认服务参数：Wav2Lip、口型输入 256、batch size 4，默认 Avatar `miaoban_primary`。
-- 运行 `tools/start-livetalking.ps1` 会先检查 WSL Python 环境、CUDA、FFmpeg、Wav2Lip 权重和 Avatar 缓存，再启动服务。
+- 运行 `scripts/livetalking/start-livetalking.ps1` 会先检查 WSL Python 环境、CUDA、FFmpeg、Wav2Lip 权重和 Avatar 缓存，再启动服务。
 - `一键启动数字人并连接手机.bat` 会准备 APK、启动 GPU 服务、建立 USB `adb reverse` 并安装应用。电脑浏览器也可直接打开 LiveTalking 页面检查 WebRTC。
 - 查看 WSL 服务日志：`wsl -d Ubuntu -- journalctl -u miaoban-livetalking -f`。
 

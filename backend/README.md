@@ -59,12 +59,12 @@ python -m pytest -q
 Invoke-RestMethod 'http://127.0.0.1:8000/api/v1/health'
 ```
 
-模型独立探针 `probe_models.py`、`probe_audio.py`、`probe_image_aliyun.py` 和完整文字链路 `probe_workflow.py` 均从环境或本机已忽略的 `.env` 读取密钥，源码不含密钥。V3结果见 `..\docs\v3-verification.md`。完整请求需带登录会话，OpenAPI定义可通过服务运行后的 `/openapi.json` 查看。
+模型独立探针 `probe_models.py`、`probe_audio.py`、`probe_image_aliyun.py` 和完整文字链路 `probe_workflow.py` 均从环境或本机已忽略的 `.env` 读取密钥，源码不含密钥。V3结果见 `..\docs\archive\v3-verification.md`。完整请求需带登录会话，OpenAPI定义可通过服务运行后的 `/openapi.json` 查看。
 
-资料备份：在backend目录运行 `python backup.py`，会生成包含 `auth.db`、所有账号独立SQLite、已上传及已生成媒体的完整ZIP到数据目录的 `backups/`。迁移时使用 `python restore_backup.py <ZIP> --target <新空目录>`，恢复脚本拒绝覆盖非空目录。备份含私人录音和报告但不含模型密钥，需由用户妥善保管；公网与本机不是自动实时数据同步。APP设备设置页可清除本机搜索历史，或经再次输入确认词清理后端私人数据；清理后端不会碰本机媒体/待办或手动备份。公网到电脑的完整迁移步骤见 `..\docs\hybrid-connectivity.md`。
+资料备份：在backend目录运行 `python scripts/ops/backup.py`，会生成包含 `auth.db`、所有账号独立SQLite、已上传及已生成媒体的完整ZIP到数据目录的 `backups/`。迁移时使用 `python scripts/ops/restore_backup.py <ZIP> --target <新空目录>`，恢复脚本拒绝覆盖非空目录。备份含私人录音和报告但不含模型密钥，需由用户妥善保管；公网与本机不是自动实时数据同步。APP设备设置页可清除本机搜索历史，或经再次输入确认词清理后端私人数据；清理后端不会碰本机媒体/待办或手动备份。公网到电脑的完整迁移步骤见 `..\docs\hybrid-connectivity.md`。
 
 ## 当前边界
 
-0.8.0 语音陪伴、可授权上传的动漫人物/音色及跨次长期记忆的部署条件与当前状态，见 [0.8.0 语音陪伴说明](../docs/0.8.0-companion.md)。用户要求暂不启动服务器，不能把本机测试当作公网通话验收。
+0.8.0 语音陪伴、可授权上传的动漫人物/音色及跨次长期记忆的部署条件与当前状态，见 [0.8.0 语音陪伴说明](../docs/archive/0.8.0-companion.md)。用户要求暂不启动服务器，不能把本机测试当作公网通话验收。
 
 Flash和Plus文本调用保持原配置不变。Qwen-Image-3.0已在先前后端联调中完成图像编辑及合成图下载。本次单场景提示词与选图限制改动按用户要求未再进行功能测试，需用户自行验收。2026-10-12 此前实测 Flash 和 Plus 均返回 `HTTP 403 account_billing_suspended`，在服务商恢复计费前，文字报告、待办和记忆问答的真实模型步骤无法完成；不要把任务提交成功误当作 AI 结果成功。本地中文合成录音的转写已验证，真实用户录音尚需验收。真人医学录音的识别与摘要必须由用户核对。

@@ -7,8 +7,8 @@ import 'package:go_router/go_router.dart';
 import '../../app/app_controller.dart';
 import '../../core/models.dart';
 import '../../core/widgets.dart';
-import '../../services/device_adapter.dart';
-import '../../services/backend_service.dart';
+import '../../services/media/device_adapter.dart';
+import '../../services/api/backend_service.dart';
 
 class HomePage extends StatelessWidget {
   const HomePage({super.key});

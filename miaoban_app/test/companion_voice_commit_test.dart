@@ -5,8 +5,8 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:record/record.dart';
-import 'package:miaoban_app/services/backend_service.dart';
-import 'package:miaoban_app/services/companion_realtime_service.dart';
+import 'package:miaoban_app/services/api/backend_service.dart';
+import 'package:miaoban_app/services/realtime/companion_realtime_service.dart';
 
 class _Microphone extends RecordPlatform {
   final frames = StreamController<Uint8List>();

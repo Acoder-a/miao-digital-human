@@ -33,6 +33,7 @@ class DesktopPetService : Service() {
             chatSession = session
             instance?.let { service -> service.handler.post {
                 service.stopVoice(); service.chat.configure(session)
+                service.clearSuggestion()
                 if (session == null) { service.stopWatching(); service.stopWake() }
                 service.chatSend?.isEnabled = true
                 service.lastCaption = if (session == null) "请先回 App 登录并连接 AI" else "你好呀，我是喵伴，今天想聊些什么？"
@@ -68,6 +69,10 @@ class DesktopPetService : Service() {
     private var chatWindow: LinearLayout? = null
     private var chatText: TextView? = null
     private var chatSend: Button? = null
+    private var chatScroll: ScrollView? = null
+    private var suggestionContainer: LinearLayout? = null
+    private var suggestedAction: DesktopPetChat.SuggestedAction? = null
+    private var reviewingTravelSuggestion = false
     private var perceptionStatus: TextView? = null
     private var watchButton: Button? = null
     private var wakeButton: Button? = null
@@ -330,6 +335,7 @@ class DesktopPetService : Service() {
     private fun stopWatching() {
         handler.removeCallbacks(watchTimer)
         val capture = screenCapture; screenCapture = null; watchEnabled = false; capture?.close()
+        clearSuggestion()
         if (!destroyed) updateForeground()
     }
     private fun stopWake() {
@@ -385,12 +391,96 @@ class DesktopPetService : Service() {
         if (chat.busy) { if (!proactive) status("喵伴正在回答，请稍等"); return false }
         stopVoice()
         if (!chat.send(text, screen)) return false
+        clearSuggestion()
         proactiveRequest = proactive
         lastCaption = (lastCaption + if (proactive) "\n\n【陪看当前内容】" else "\n\n你：$text").takeLast(12000)
         chatText?.text = lastCaption + "\n\n喵伴正在思考…"; chatSend?.isEnabled = false
         wakeVoice?.pause(true); chatState("thinking", "thinking")
         return true
     }
+
+    private fun clearSuggestion() {
+        suggestedAction = null
+        reviewingTravelSuggestion = false
+        chat.dismissSuggestion()
+        renderSuggestion()
+    }
+
+    private fun renderSuggestion() {
+        val card = suggestionContainer ?: return
+        card.removeAllViews()
+        val action = suggestedAction
+        card.visibility = if (action == null) View.GONE else View.VISIBLE
+        if (action == null) return
+        val (title, label) = when (action.route) {
+            DesktopPetChat.ActionRoute.TRAVEL -> "旅行规划" to
+                if (reviewingTravelSuggestion) "确认生成行程" else "查看规划建议"
+            DesktopPetChat.ActionRoute.REMINDER -> "待办草稿" to "生成待办草稿"
+            DesktopPetChat.ActionRoute.MEMORY -> "记忆检索" to "搜索我的记忆"
+        }
+        card.addView(TextView(this).apply {
+            text = "喵伴建议 · $title"
+            setTextColor(0xFF9DE5D9.toInt()); textSize = 13f
+        })
+        val details = if (reviewingTravelSuggestion) "\n确认后会查询地图并生成行程。" else ""
+        card.addView(TextView(this).apply {
+            text = action.text + details
+            setTextColor(0xFFE6F0F5.toInt()); textSize = 14f
+            setPadding(0, dp(4), 0, dp(4))
+        })
+        val controls = LinearLayout(this)
+        controls.addView(Button(this).apply {
+            text = label
+            setOnClickListener {
+                if (suggestedAction !== action || !watchEnabled || chat.busy || capturing) {
+                    return@setOnClickListener
+                }
+                if (action.route == DesktopPetChat.ActionRoute.TRAVEL && !reviewingTravelSuggestion) {
+                    reviewingTravelSuggestion = true
+                    renderSuggestion()
+                    revealLatestChat()
+                } else submitSuggestion(action)
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        controls.addView(Button(this).apply {
+            text = "忽略"
+            setOnClickListener { clearSuggestion() }
+        })
+        card.addView(controls)
+    }
+
+    private fun revealLatestChat() {
+        chatScroll?.let { scroll ->
+            scroll.post { scroll.smoothScrollTo(0, scroll.getChildAt(0).height) }
+        }
+    }
+
+    private fun submitSuggestion(action: DesktopPetChat.SuggestedAction) {
+        val accepted = chat.submitSuggestion(action) { success ->
+            if (destroyed) return@submitSuggestion
+            chatSend?.isEnabled = true
+            wakeVoice?.pause(false)
+            val message = if (!success) {
+                "未收到提交确认，请在 App 中查看已有任务。"
+            } else when (action.route) {
+                DesktopPetChat.ActionRoute.TRAVEL -> "行程已提交，到 App 的「喵伴旅行」查看进度。"
+                DesktopPetChat.ActionRoute.REMINDER -> "草稿任务已提交，到 App 的「任务中心」查看并确认待办。"
+                DesktopPetChat.ActionRoute.MEMORY -> "检索已提交，到 App 的「任务中心」查看结果。"
+            }
+            lastCaption = (lastCaption + "\n\n$message").takeLast(12000)
+            chatText?.text = lastCaption
+            revealLatestChat()
+            if (chatWindow == null) status(message)
+        }
+        if (accepted) {
+            clearSuggestion()
+            chatSend?.isEnabled = false
+            wakeVoice?.pause(true)
+            chatText?.text = lastCaption + "\n\n正在提交…"
+            revealLatestChat()
+        }
+    }
+
     private fun showChatPanel() {
         if (chatWindow != null) return
         val panel = LinearLayout(this).apply {
@@ -415,7 +505,21 @@ class DesktopPetService : Service() {
             textSize = 15f; setTextColor(0xFFE6F0F5.toInt()); setPadding(dp(4), dp(8), dp(4), dp(8))
             setTextIsSelectable(true)
         }
-        val scroll = ScrollView(this).apply { addView(transcript) }
+        val chatContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(transcript)
+        }
+        suggestionContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(4))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xFF274557.toInt())
+                cornerRadius = dp(10).toFloat()
+            }
+            chatContent.addView(this)
+        }
+        val scroll = ScrollView(this).apply { addView(chatContent) }
+        chatScroll = scroll
         panel.addView(scroll, LinearLayout.LayoutParams(-1, dp(135)))
         chatText = transcript
         val input = EditText(this).apply {
@@ -452,7 +556,11 @@ class DesktopPetService : Service() {
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
         chatWindow = panel
-        try { wm.addView(panel, layout) }
+        try {
+            wm.addView(panel, layout)
+            renderSuggestion()
+            revealLatestChat()
+        }
         catch (_: Exception) { chatWindow = null; Toast.makeText(this, "聊天窗口无法显示，请检查悬浮权限", Toast.LENGTH_LONG).show() }
     }
     private fun closeChatPanel() {
@@ -461,6 +569,7 @@ class DesktopPetService : Service() {
             try { wm.removeView(it) } catch (_: Exception) { }
         }
         chatWindow = null; chatText = null; chatSend = null
+        chatScroll = null; suggestionContainer = null
         perceptionStatus = null; watchButton = null; wakeButton = null
     }
     private fun onChatReply(reply: DesktopPetChat.Reply?, error: String?) {
@@ -472,12 +581,16 @@ class DesktopPetService : Service() {
         if (error != null) {
             lastCaption = (lastCaption + "\n\n$error").takeLast(12000)
             chatText?.text = lastCaption; chatState("listening", "question")
+            revealLatestChat()
             if (chatWindow == null) Toast.makeText(this, error, Toast.LENGTH_LONG).show()
             return
         }
         if (reply == null) return
         lastCaption = (lastCaption + "\n\n喵伴：${reply.text}" + if (reply.audioError) "\n\n本次语音加载失败，文字回复已保留" else "").takeLast(12000)
         chatText?.text = lastCaption
+        if (watchEnabled) suggestedAction = reply.suggestion else chat.dismissSuggestion()
+        renderSuggestion()
+        revealLatestChat()
         if (chatWindow == null) Toast.makeText(this, reply.text.take(100), Toast.LENGTH_LONG).show()
         chatState("listening", reply.emotion)
         handler.postDelayed({ if (!destroyed && !chat.busy && voicePlayer == null) chatState("listening", "smile") }, 3500)

@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from miaoban.api import HarnessEventRequest, create_app
-from miaoban.config import Settings
+from miaoban.infra.config import Settings
 
 
 EVENTS = "/api/v1/harness/events"
@@ -57,7 +57,9 @@ def test_recent_chat_context_can_be_recovered_after_server_restart(tmp_path):
         assert client.post(EVENTS, headers=bob, json=request).status_code == 200
         assert received[-1] == (request["text"], [])
         assert client.post(EVENTS, headers=alice, json=request).status_code == 200
-        assert received[-1] == (request["text"], [])
+        assert received[-1] == (request["text"], [{
+            "user_text": "我想做一个天气小工具", "reply_text": "我在这里。",
+        }])
 
         # 显式空历史会忽略旧客户端在相同会话留下的上下文。
         assert client.post(EVENTS, headers=alice, json={**request, "history": []}).status_code == 200
