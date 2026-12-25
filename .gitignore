@@ -116,6 +116,7 @@
 
 # README architecture diagrams
 !/docs/architecture/*.png
+!/docs/architecture/*.jpg
 
 # Bundled city illustrations used by the travel map renderer
 !/backend/assets/travel_scenes/*.png
