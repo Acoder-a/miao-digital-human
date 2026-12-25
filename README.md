@@ -35,7 +35,7 @@
 ## 🏛️ 系统总架构
 
 <div align="center">
-<img src="docs/architecture/system-architecture.jpg" alt="MiaoCompanion System Architecture" width="100%" />
+<img src="docs/architecture/system-architecture.png" alt="MiaoCompanion System Architecture" width="100%" />
 </div>
 
 ---
@@ -45,7 +45,7 @@
 基于 `StateGraph` 构建统一调度环：规划阶段通过 `depends_on` 与拓扑排序校验无环 DAG；执行阶段通过 `langgraph.types.Send` 动态扇出并行执行就绪子任务，所有账号状态由独立 `AsyncSqliteSaver` 持久化，敏感高成本操作触发 `interrupt` 人工审批与断点续跑。
 
 <div align="center">
-<img src="docs/architecture/langgraph-multi-agent.jpg" alt="LangGraph Multi-Agent DAG and Send Orchestration" width="100%" />
+<img src="docs/architecture/langgraph-multi-agent.png" alt="LangGraph Multi-Agent DAG and Send Orchestration" width="100%" />
 </div>
 
 ### 专职多 Agent 分工
@@ -67,7 +67,7 @@
 内置 54 城 122+ 热门景区库（每景区专属真实地标封面与双层深度攻略），通过官方 Python `mcp` SDK（Streamable HTTP）接入百度地图 MCP，配合 SQLite 短期缓存与离线降级兜底，实现跨城高铁/航班托运政策自动标注、实时天气联动穿衣建议，以及基于 `BD-09 → GCJ-02` 纠偏的实景漫画/卫星多模式路网导览。
 
 <div align="center">
-<img src="docs/architecture/smart-travel-mcp.jpg" alt="Smart Travel Platform Baidu Maps MCP Architecture" width="100%" />
+<img src="docs/architecture/smart-travel-mcp.png" alt="Smart Travel Platform Baidu Maps MCP Architecture" width="100%" />
 </div>
 
 ---
