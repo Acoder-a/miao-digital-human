@@ -32,26 +32,21 @@
 
 ---
 
-## 🏛️ 系统架构
+## 🏛️ 系统总架构
 
-```mermaid
-flowchart TD
-    U[Flutter Android 客户端 / 桌面悬浮伴侣] --> API[FastAPI 业务网关 + X-Request-Id / Trace]
-    API --> H[MiaoHarness 事件运行时]
-    H --> MEM[时序事实记忆 + 用户画像引擎]
-    H --> D[结构化意图路由 / 规则兜底]
-    D --> O[AgentOrchestrator 分发]
-    O --> G[ToolGateway 权限校验 & Skill 治理]
-    G --> S[Native Skill 注册表]
-    G --> M[百度地图官方 MCP · Streamable HTTP]
-    S --> P[TaskPlanner · DAG 无环校验]
-    P --> T[LangGraph StateGraph · Send 动态并行扇出]
-    T --> CP[(每账号独立 AsyncSqliteSaver Checkpoint)]
-    T --> Q[interrupt 人工审批 / 中途追问 / 校验重试]
-    T --> A[专职 Agent: 录音 / 图像 / 待办 / 旅行 / 沙箱 / 定时]
-    A --> DB[(SQLite · 账号隔离存储 & MCP 缓存)]
-    A --> VOICE[Qwen3.7-Flash + 本地 Kokoro/RVC 语音]
-```
+<div align="center">
+<img src="docs/architecture/system-architecture.jpg" alt="MiaoCompanion System Architecture" width="100%" />
+</div>
+
+---
+
+## ⚙️ LangGraph 多 Agent 编排（DAG + `Send` + 断点恢复）
+
+基于 `StateGraph` 构建统一调度环：规划阶段通过 `depends_on` 与拓扑排序校验无环 DAG；执行阶段通过 `langgraph.types.Send` 动态扇出并行执行就绪子任务，所有账号状态由独立 `AsyncSqliteSaver` 持久化，敏感高成本操作触发 `interrupt` 人工审批与断点续跑。
+
+<div align="center">
+<img src="docs/architecture/langgraph-multi-agent.jpg" alt="LangGraph Multi-Agent DAG and Send Orchestration" width="100%" />
+</div>
 
 ### 专职多 Agent 分工
 
@@ -64,6 +59,16 @@ flowchart TD
 | **Memory** | 带时间戳与来源的事实检索（本地向量检索 / 词法降级） |
 | **Sandbox** | 隔离工作区代码与文件任务执行（支持双引擎适配） |
 | **Scheduled** | 自主定时 Agent（每日/每周/单次计划触发与执行历史） |
+
+---
+
+## 🗺️ 智慧旅行 · 百度地图官方 MCP 架构
+
+内置 54 城 122+ 热门景区库（每景区专属真实地标封面与双层深度攻略），通过官方 Python `mcp` SDK（Streamable HTTP）接入百度地图 MCP，配合 SQLite 短期缓存与离线降级兜底，实现跨城高铁/航班托运政策自动标注、实时天气联动穿衣建议，以及基于 `BD-09 → GCJ-02` 纠偏的实景漫画/卫星多模式路网导览。
+
+<div align="center">
+<img src="docs/architecture/smart-travel-mcp.jpg" alt="Smart Travel Platform Baidu Maps MCP Architecture" width="100%" />
+</div>
 
 ---
 
