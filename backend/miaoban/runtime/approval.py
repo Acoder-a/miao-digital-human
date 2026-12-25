@@ -27,3 +27,30 @@ def review_plan(scheduler, state):
     scheduler.apply_overrides(job.id, decision.get("overrides") or {})
     scheduler.record_approval(job.id)
     return {}
+
+
+def ask_user_question(
+    question: str,
+    options: list[str],
+    *,
+    reason: str = "clarification",
+    default: str | None = None,
+) -> str:
+    """执行中途通用人机提问（借鉴 Apeiron AskUserQuestion）：挂起图等待用户点选或回复。"""
+    clean_options = [str(opt).strip()[:80] for opt in options if str(opt).strip()][:6]
+    decision = interrupt(
+        {
+            "type": "ask_user_question",
+            "reason": reason,
+            "question": question.strip()[:240],
+            "options": clean_options,
+            "default": default,
+        }
+    )
+    if isinstance(decision, dict):
+        answer = str(decision.get("answer") or "").strip()
+        if answer:
+            return answer
+        if decision.get("approved") is False:
+            raise ValueError("用户取消了本次提问")
+    return default or (clean_options[0] if clean_options else "")

@@ -5,7 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.media.MediaMetadataRetriever
+import android.os.Bundle
 import android.provider.MediaStore
+import android.view.KeyEvent
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -17,6 +19,43 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private var faceEmotionAnalyzer: FaceEmotionAnalyzer? = null
+    private var pendingSharedText: String? = null
+    private var lastVolDownMs: Long = 0L
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        captureSharedIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureSharedIntent(intent)
+    }
+
+    private fun captureSharedIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+            if (!shared.isNullOrEmpty()) pendingSharedText = shared
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event?.repeatCount == 0) {
+            val enabled = getSharedPreferences("quick_record", MODE_PRIVATE)
+                .getBoolean("volume_hotkey", true)
+            if (enabled) {
+                val now = System.currentTimeMillis()
+                if (now - lastVolDownMs in 50..450) {
+                    lastVolDownMs = 0L
+                    QuickRecordService.toggle(applicationContext)
+                    return true
+                }
+                lastVolDownMs = now
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cn.miaoban/desktop_pet")
@@ -161,6 +200,40 @@ class MainActivity : FlutterActivity() {
                         }
                         runOnUiThread { result.success(output) }
                     } catch (e: Exception) { runOnUiThread { result.error("LOCAL_MEDIA", e.message, null) } }
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cn.miaoban/quick_record")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "toggle" -> {
+                        QuickRecordService.toggle(applicationContext)
+                        result.success(QuickRecordService.isRecording)
+                    }
+                    "status" -> result.success(
+                        mapOf(
+                            "recording" to QuickRecordService.isRecording,
+                            "path" to (QuickRecordService.currentFilePath ?: ""),
+                            "started_at_ms" to QuickRecordService.startedAtMs,
+                            "volume_hotkey" to getSharedPreferences("quick_record", MODE_PRIVATE)
+                                .getBoolean("volume_hotkey", true),
+                        ),
+                    )
+                    "setVolumeHotkey" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: true
+                        getSharedPreferences("quick_record", MODE_PRIVATE)
+                            .edit()
+                            .putBoolean("volume_hotkey", enabled)
+                            .apply()
+                        result.success(enabled)
+                    }
+                    "listRecordings" -> result.success(QuickRecordService.listRecordings(applicationContext))
+                    "consumePendingRecordings" -> result.success(QuickRecordService.consumePendingImports(applicationContext))
+                    "consumeSharedText" -> {
+                        val text = pendingSharedText
+                        pendingSharedText = null
+                        result.success(text)
+                    }
+                    else -> result.notImplemented()
                 }
             }
     }

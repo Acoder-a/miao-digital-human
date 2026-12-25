@@ -63,6 +63,10 @@ class TaskPlanner:
                 Step(step_id="narrative", agent_id="chronicle", action="compose_narrative", dependencies=["sources"]),
                 Step(step_id="chronicle", agent_id="chronicle", action="render_chronicle", dependencies=["narrative"]),
             ])
+        if kind == "sandbox":
+            return Plan(steps=[
+                Step(step_id="workspace", agent_id="sandbox", action="workspace_task", input=payload),
+            ])
         raise ValueError("未注册的任务类型")
 
     def plan_complex(self, decision, instruction: str, payload: dict[str, Any]) -> tuple[str, Plan]:

@@ -17,6 +17,7 @@ def build_job_graph(scheduler, saver):
         "plan_travel": "plan_travel",
         "collect_sources": "collect_sources", "compose_narrative": "compose_narrative",
         "render_chronicle": "render_chronicle",
+        "workspace_task": "workspace_task",
     }
 
     async def validate_input(state):

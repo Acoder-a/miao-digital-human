@@ -1,12 +1,17 @@
 from uuid import uuid4
 
 from fastapi import Depends, HTTPException
+from pydantic import BaseModel
 
 from miaoban.realtime.persona import PersonaRegistry
 from miaoban.runtime.lifecycle import HarnessEvent
 from miaoban.tools.gateway import ToolContext
 
 from .schemas import HarnessEventRequest, HarnessToolRequest
+
+
+class SkillToggleRequest(BaseModel):
+    enabled: bool
 
 
 def register_chat(app, authorized, gateway, harness, runtime_context):
@@ -53,3 +58,19 @@ def register_chat(app, authorized, gateway, harness, runtime_context):
     @app.post("/api/v1/harness/events/{event_id}/cancel", dependencies=[Depends(authorized)])
     async def cancel_harness_event(event_id: str):
         return {"cancelled": harness.cancel(event_id)}
+
+    @app.patch("/api/v1/harness/skills/{skill_id}", dependencies=[Depends(authorized)])
+    async def toggle_skill(skill_id: str, request: SkillToggleRequest):
+        current = runtime_context.get()
+        if current is None:
+            raise HTTPException(401, "请先登录")
+        try:
+            current.gateway.native.set_enabled(skill_id, request.enabled)
+        except KeyError:
+            raise HTTPException(404, "技能不存在") from None
+        with current.store._db() as db:
+            current.scheduler.journal.audit.append(
+                db, skill_id, "skill_enabled" if request.enabled else "skill_disabled"
+            )
+        skill = current.gateway.native.get(skill_id)
+        return {"id": skill.id, "enabled": skill.enabled, "version": skill.version}

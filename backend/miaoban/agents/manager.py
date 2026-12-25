@@ -90,11 +90,13 @@ def build_manager() -> AgentManager:
     from miaoban.agents.media import MediaAgent
     from miaoban.agents.memory import MemoryAgent
     from miaoban.agents.recording import RecordingAgent
+    from miaoban.agents.sandbox import WorkspaceSandboxAgent
     from miaoban.agents.supervisor import SupervisorAgent
     from miaoban.agents.task import TaskAgent
 
     manager = AgentManager()
     for agent in (SupervisorAgent(), MediaAgent(), ComicAgent(), RecordingAgent(),
-                  TaskAgent(), MemoryAgent(), ExpressionAgent(), ChronicleAgent()):
+                  TaskAgent(), MemoryAgent(), ExpressionAgent(), ChronicleAgent(),
+                  WorkspaceSandboxAgent()):
         manager.register(agent)
     return manager

@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -36,6 +39,7 @@ class _ChatWorkspace extends StatefulWidget {
 class _ChatWorkspaceState extends State<_ChatWorkspace> {
   final _scaffold = GlobalKey<ScaffoldState>();
   final _input = TextEditingController();
+  final _search = TextEditingController();
   final _focus = FocusNode();
   final _scroll = ScrollController();
   late final _history = CompanionChatHistory(
@@ -46,12 +50,27 @@ class _ChatWorkspaceState extends State<_ChatWorkspace> {
   List<ChatConversation> _conversations = [];
   List<ChatMessage> _messages = [];
   ChatConversation? _conversation;
+  Set<String> _pinnedIds = {};
+  bool _showAllPinned = false;
+  bool _searching = false;
   bool _loading = true;
   bool _sending = false;
   bool _robotVisible = false;
+  String _characterId = 'dafeiyu';
+  double _robotSize = 160;
+  double _scaleStartSize = 160;
+  Offset? _robotOffset;
   bool _storageFailed = false;
   String? _sendError;
 
+  static const double _minRobotSize = 96;
+  static const double _maxRobotSize = 280;
+  static const _characterPrefKey = 'companion_character_id';
+  static const _petSizePrefKey = 'companion_pet_size';
+  static const _quickRecord = MethodChannel('cn.miaoban/quick_record');
+  static const _desktopPet = MethodChannel('cn.miaoban/desktop_pet');
+
+  String get _pinnedPrefsKey => 'chat_pinned_${widget.account}';
   bool get _sameAccount =>
       widget.app.isAuthenticated && widget.app.username == widget.account;
   bool get _active => mounted && _sameAccount;
@@ -60,15 +79,97 @@ class _ChatWorkspaceState extends State<_ChatWorkspace> {
   @override
   void initState() {
     super.initState();
+    _pinnedIds = (widget.app.prefs.getStringList(_pinnedPrefsKey) ?? const [])
+        .toSet();
+    _characterId =
+        widget.app.prefs.getString(_characterPrefKey) ?? 'dafeiyu';
+    _robotSize = (widget.app.prefs.getDouble(_petSizePrefKey) ?? 160.0)
+        .clamp(_minRobotSize, _maxRobotSize);
     unawaited(_loadHistory());
+  }
+
+  void _updatePetSize(double next, {bool persist = false}) {
+    final clamped = next.clamp(_minRobotSize, _maxRobotSize);
+    setState(() => _robotSize = clamped);
+    if (persist) {
+      unawaited(widget.app.prefs.setDouble(_petSizePrefKey, clamped));
+    }
+  }
+
+  Future<void> _selectCharacter(String id, {bool summon = true}) async {
+    setState(() {
+      _characterId = id;
+      if (summon) _robotVisible = true;
+    });
+    await widget.app.prefs.setString(_characterPrefKey, id);
+  }
+
+  Future<void> _toggleBackgroundRecord() async {
+    try {
+      await _quickRecord.invokeMethod('toggle');
+    } catch (_) {
+      if (mounted) _notice('当前设备不支持后台快捷录音');
+    }
+  }
+
+  Future<void> _summonPetUnified({String? characterId}) async {
+    final target = characterId ?? _characterId;
+    if (characterId != null) {
+      setState(() => _characterId = characterId);
+      await widget.app.prefs.setString(_characterPrefKey, characterId);
+    }
+    if (!Platform.isAndroid) {
+      _toggleRobot();
+      return;
+    }
+    try {
+      final status = await _desktopPet.invokeMapMethod<String, dynamic>(
+        'status',
+      );
+      if (status?['allowed'] == true) {
+        final config = jsonEncode({
+          'character': target,
+          'size': _robotSize.round(),
+        });
+        await _desktopPet.invokeMethod('show', {'config': config});
+        if (mounted) {
+          setState(() => _robotVisible = false);
+          _notice(
+            target == 'dafeiyu'
+                ? '大肥鱼已召唤（双指缩放、拖拽移动、长按关闭，回桌面刷视频自动陪看）'
+                : '喵伴已召唤（双指缩放、拖拽移动、长按关闭，回桌面刷视频自动陪看）',
+          );
+        }
+        return;
+      }
+      if (mounted) {
+        setState(() => _robotVisible = true);
+        _notice('已开启页内桌宠；若想回到桌面刷视频也显示，请允许“显示在其他应用上层”');
+      }
+      await _desktopPet.invokeMethod('permission');
+    } catch (_) {
+      // 测试环境或非 Android 平台走页内悬浮桌宠。
+      if (mounted && !_robotVisible) {
+        _focus.unfocus();
+        setState(() => _robotVisible = true);
+      }
+    }
   }
 
   @override
   void dispose() {
     _input.dispose();
+    _search.dispose();
     _focus.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  Future<void> _togglePin(ChatConversation item) async {
+    final next = Set<String>.of(_pinnedIds);
+    if (!next.remove(item.id)) next.add(item.id);
+    setState(() => _pinnedIds = next);
+    await widget.app.prefs.setStringList(_pinnedPrefsKey, next.toList());
   }
 
   Future<void> _loadHistory() async {
@@ -152,6 +253,11 @@ class _ChatWorkspaceState extends State<_ChatWorkspace> {
       if (!_active) return;
       final deletingActive = _conversation?.id == conversation.id;
       if (deletingActive) _input.clear();
+      if (_pinnedIds.contains(conversation.id)) {
+        final next = Set<String>.of(_pinnedIds)..remove(conversation.id);
+        _pinnedIds = next;
+        await widget.app.prefs.setStringList(_pinnedPrefsKey, next.toList());
+      }
       setState(() {
         _conversations = _conversations
             .where((item) => item.id != conversation.id)
@@ -173,7 +279,9 @@ class _ChatWorkspaceState extends State<_ChatWorkspace> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
   void _showNewest() => WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (_active && _scroll.hasClients) _scroll.jumpTo(0);
+    if (_active && _scroll.hasClients) {
+      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    }
   });
 
   void _remember(ChatConversation conversation, List<ChatMessage> messages) {
@@ -275,172 +383,650 @@ class _ChatWorkspaceState extends State<_ChatWorkspace> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
-    final desktop = width >= 820;
-    final robotBesideChat = width >= 1120;
-    final robot = _robotVisible
-        ? CompanionRobotPanel(
-            onClose: () => setState(() => _robotVisible = false),
-            thinking: _sending,
-          )
-        : null;
-    return Scaffold(
-      key: _scaffold,
-      drawer: desktop ? null : Drawer(child: _sidebar(inDrawer: true)),
-      appBar: AppBar(
-        leading: IconButton(
-          tooltip: '返回首页',
-          icon: const BackButtonIcon(),
-          onPressed: () {
-            if (context.canPop()) {
-              context.pop();
-            } else {
-              context.go('/');
-            }
+  void _toggleRobot() {
+    if (!_robotVisible) _focus.unfocus();
+    setState(() => _robotVisible = !_robotVisible);
+  }
+
+  void _navigateTo(String route) {
+    final router = GoRouter.maybeOf(context);
+    if (router == null) return;
+    if (route == '/' ||
+        route == '/life' ||
+        route == '/assistant' ||
+        route == '/memories' ||
+        route == '/characters') {
+      router.go(route);
+    } else {
+      router.push(route);
+    }
+  }
+
+  void _showQuickActionsSheet() {
+    _focus.unfocus();
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final colors = Theme.of(sheetContext).colorScheme;
+        Widget tile(IconData icon, String title, VoidCallback onTap) => ListTile(
+          leading: Icon(icon, color: colors.primary),
+          title: Text(title),
+          onTap: () {
+            Navigator.pop(sheetContext);
+            onTap();
           },
-        ),
-        title: const Text('和喵伴对话', overflow: TextOverflow.ellipsis),
-        actions: [
-          if (!desktop)
-            IconButton(
-              tooltip: '对话历史',
-              icon: const Icon(Icons.history_rounded),
-              onPressed: () {
-                _focus.unfocus();
-                _scaffold.currentState?.openDrawer();
-              },
-            ),
-          Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: TextButton.icon(
-              onPressed: () {
-                if (!_robotVisible) _focus.unfocus();
-                setState(() => _robotVisible = !_robotVisible);
-              },
-              icon: Icon(_robotVisible ? Icons.expand_less : Icons.view_in_ar),
-              label: Text(_robotVisible ? '收起喵伴' : '召唤喵伴'),
-            ),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        top: false,
-        child: Row(
-          children: [
-            if (desktop) ...[
-              SizedBox(width: 244, child: _sidebar(inDrawer: false)),
-              const VerticalDivider(width: 1),
+        );
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              tile(
+                Icons.ondemand_video_rounded,
+                '视频精华与画像（抖音/快手/B站）',
+                () => _navigateTo('/videos'),
+              ),
+              tile(
+                Icons.fiber_manual_record_rounded,
+                '后台一键快捷录音',
+                () => unawaited(_toggleBackgroundRecord()),
+              ),
+              tile(
+                Icons.camera_alt_outlined,
+                '拍照记录',
+                () => _navigateTo('/camera'),
+              ),
+              tile(
+                Icons.map_outlined,
+                '旅行规划',
+                () => _navigateTo('/travel'),
+              ),
+              const SizedBox(height: 8),
             ],
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) => Column(
-                  children: [
-                    if (robot != null && !robotBesideChat)
-                      Offstage(
-                        offstage: constraints.maxHeight < 390,
-                        child: robot,
-                      ),
-                    Expanded(child: _thread()),
-                    _composer(),
-                  ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _showConversationMenu(ChatConversation item) {
+    final isPinned = _pinnedIds.contains(item.id);
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(
+                isPinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
+              ),
+              title: Text(isPinned ? '取消置顶' : '置顶对话'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                unawaited(_togglePin(item));
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.delete_outline_rounded,
+                color: Theme.of(sheetContext).colorScheme.error,
+              ),
+              title: Text(
+                '删除对话',
+                style: TextStyle(
+                  color: Theme.of(sheetContext).colorScheme.error,
                 ),
               ),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                unawaited(_delete(item));
+              },
             ),
-            if (robot != null && robotBesideChat) ...[
-              const VerticalDivider(width: 1),
-              SizedBox(
-                width: 304,
-                child: Align(alignment: Alignment.topCenter, child: robot),
-              ),
-            ],
+            const SizedBox(height: 8),
           ],
         ),
       ),
     );
   }
 
+  @override
+  Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    final desktop = width >= 820;
+    final drawerWidth = math.min(width * 0.84, 320.0);
+
+    return Scaffold(
+      key: _scaffold,
+      drawer: desktop
+          ? null
+          : Drawer(
+              width: drawerWidth,
+              backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+              surfaceTintColor: Colors.transparent,
+              shape: const RoundedRectangleBorder(),
+              child: _sidebar(inDrawer: true),
+            ),
+      body: SafeArea(
+        child: Row(
+          children: [
+            if (desktop) ...[
+              SizedBox(width: 276, child: _sidebar(inDrawer: false)),
+              const VerticalDivider(width: 1),
+            ],
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  // 允许透明留白贴出屏幕边界，让放大后的桌宠主体能紧贴手机边缘。
+                  final bleed = _robotSize * 0.22;
+                  final minX = -bleed;
+                  final maxX = math.max(
+                    minX,
+                    constraints.maxWidth - _robotSize + bleed,
+                  );
+                  final minY = -bleed;
+                  final maxY = math.max(
+                    minY,
+                    constraints.maxHeight - _robotSize + bleed,
+                  );
+                  final defaultOffset = Offset(
+                    (constraints.maxWidth - _robotSize).clamp(minX, maxX),
+                    64.0.clamp(minY, maxY),
+                  );
+                  final current = _robotOffset ?? defaultOffset;
+                  final pos = Offset(
+                    current.dx.clamp(minX, maxX),
+                    current.dy.clamp(minY, maxY),
+                  );
+                  return Stack(
+                    children: [
+                      Column(
+                        children: [
+                          _topFloatingBar(desktop: desktop),
+                          Expanded(child: _thread()),
+                          _composer(),
+                        ],
+                      ),
+                      if (_robotVisible)
+                        Positioned(
+                          left: pos.dx,
+                          top: pos.dy,
+                          child: CompanionRobotPanel(
+                            floating: true,
+                            characterId: _characterId,
+                            width: _robotSize,
+                            height: _robotSize,
+                            thinking: _sending,
+                            onClose: () =>
+                                setState(() => _robotVisible = false),
+                            onDrag: (delta) => setState(() {
+                              final next = pos + delta;
+                              _robotOffset = Offset(
+                                next.dx.clamp(minX, maxX),
+                                next.dy.clamp(minY, maxY),
+                              );
+                            }),
+                            onScaleStart: () => _scaleStartSize = _robotSize,
+                            onScaleUpdate: (scale) =>
+                                _updatePetSize(_scaleStartSize * scale),
+                            onScaleEnd: () =>
+                                _updatePetSize(_robotSize, persist: true),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _topFloatingBar({required bool desktop}) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final buttonBg = dark ? const Color(0xff1a272f) : Colors.white;
+    final shadowColor = Colors.black.withValues(alpha: dark ? 0.24 : 0.06);
+
+    Widget circleButton({
+      required String tooltip,
+      required VoidCallback onTap,
+      required Widget child,
+    }) => Tooltip(
+      message: tooltip,
+      child: Material(
+        color: buttonBg,
+        shape: const CircleBorder(),
+        elevation: 0,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: buttonBg,
+              boxShadow: [
+                BoxShadow(
+                  color: shadowColor,
+                  blurRadius: 12,
+                  offset: const Offset(0, 3),
+                ),
+              ],
+            ),
+            alignment: Alignment.center,
+            child: child,
+          ),
+        ),
+      ),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+      child: Row(
+        children: [
+          if (!desktop)
+            circleButton(
+              tooltip: '对话历史',
+              onTap: () {
+                _focus.unfocus();
+                _scaffold.currentState?.openDrawer();
+              },
+              child: _TwoLineMenuIcon(color: colors.onSurface),
+            )
+          else
+            const SizedBox(width: 44, height: 44),
+          const Spacer(),
+        ],
+      ),
+    );
+  }
+
   Widget _sidebar({required bool inDrawer}) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final bg = theme.scaffoldBackgroundColor;
+    final pillBg = dark ? const Color(0xff1a272f) : Colors.white;
+    final shadowColor = Colors.black.withValues(alpha: dark ? 0.28 : 0.08);
+    final query = _search.text.trim().toLowerCase();
+
     void closeDrawer() {
       if (inDrawer) _scaffold.currentState?.closeDrawer();
     }
 
+    final filtered = query.isEmpty
+        ? _conversations
+        : _conversations
+              .where((item) => item.title.toLowerCase().contains(query))
+              .toList();
+    final pinnedConversations = filtered
+        .where((item) => _pinnedIds.contains(item.id))
+        .toList();
+    final visiblePinned = _showAllPinned
+        ? pinnedConversations
+        : pinnedConversations.take(3).toList();
+    final regularConversations = filtered
+        .where((item) => !_pinnedIds.contains(item.id))
+        .toList();
+
+    Widget navRow({
+      required IconData icon,
+      required String label,
+      required VoidCallback onTap,
+      Widget? trailing,
+    }) => InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+        child: Row(
+          children: [
+            Icon(icon, size: 22, color: colors.onSurface),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(
+                label,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w500,
+                  color: colors.onSurface,
+                ),
+              ),
+            ),
+            if (trailing != null) trailing,
+          ],
+        ),
+      ),
+    );
+
+    Widget chatItemTile(ChatConversation item) {
+      final selected = _conversation?.id == item.id;
+      return InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: _busy
+            ? null
+            : () {
+                closeDrawer();
+                unawaited(_open(item));
+              },
+        onLongPress: _busy ? null : () => _showConversationMenu(item),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+          decoration: BoxDecoration(
+            color: selected
+                ? colors.secondaryContainer.withValues(alpha: 0.7)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  item.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyLarge?.copyWith(
+                    color: colors.onSurface,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+              ),
+              if (selected)
+                InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: _busy ? null : () => _showConversationMenu(item),
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: Icon(
+                      Icons.more_horiz_rounded,
+                      size: 18,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return SafeArea(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: Stack(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 16, 14, 12),
-            child: OutlinedButton.icon(
-              onPressed: _busy || _storageFailed
-                  ? null
-                  : () {
-                      closeDrawer();
-                      _newChat();
-                    },
-              icon: const Icon(Icons.edit_square),
-              label: const Text('新对话'),
-            ),
+          ListView(
+            padding: const EdgeInsets.fromLTRB(16, 18, 16, 96),
+            children: [
+              if (_searching) ...[
+                TextField(
+                  controller: _search,
+                  autofocus: true,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    hintText: '搜索聊天记录',
+                    prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                    suffixIcon: IconButton(
+                      tooltip: '关闭搜索',
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                      onPressed: () => setState(() {
+                        _search.clear();
+                        _searching = false;
+                      }),
+                    ),
+                    filled: true,
+                    fillColor: pillBg,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              navRow(
+                icon: Icons.home_outlined,
+                label: '主页',
+                onTap: () {
+                  closeDrawer();
+                  _navigateTo('/');
+                },
+              ),
+              navRow(
+                icon: Icons.pets_rounded,
+                label: _characterId == 'dafeiyu' ? '召唤大肥鱼' : '召唤喵伴',
+                onTap: () {
+                  closeDrawer();
+                  unawaited(_summonPetUnified());
+                },
+                trailing: TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: () {
+                    final next = _characterId == 'dafeiyu'
+                        ? 'miaoban'
+                        : 'dafeiyu';
+                    closeDrawer();
+                    unawaited(_summonPetUnified(characterId: next));
+                  },
+                  child: Text(
+                    _characterId == 'dafeiyu' ? '换喵伴' : '换大肥鱼',
+                    style: theme.textTheme.labelMedium,
+                  ),
+                ),
+              ),
+              navRow(
+                icon: Icons.grid_view_rounded,
+                label: '更多',
+                onTap: () {
+                  closeDrawer();
+                  _navigateTo('/more');
+                },
+                trailing: Icon(
+                  Icons.chevron_right_rounded,
+                  size: 20,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                child: Text(
+                  '置顶',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: colors.onSurfaceVariant,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              if (pinnedConversations.isNotEmpty) ...[
+                ...visiblePinned.map(chatItemTile),
+                if (pinnedConversations.length > 3)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () =>
+                        setState(() => _showAllPinned = !_showAllPinned),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 10,
+                      ),
+                      child: Text(
+                        _showAllPinned ? '收起' : '查看全部',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+              ] else
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  child: Text(
+                    '长按下方聊天可置顶',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 18),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                child: Text(
+                  '聊天',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: colors.onSurfaceVariant,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              if (regularConversations.isEmpty && !_loading)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  child: Text(
+                    query.isEmpty ? '还没有保存的对话' : '没有匹配的对话',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                )
+              else
+                ...regularConversations.map(chatItemTile),
+            ],
           ),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(18, 4, 18, 8),
-            child: Text('对话历史'),
-          ),
-          if (_conversations.isEmpty && !_loading)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-              child: Text('还没有保存的对话'),
-            ),
-          Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              itemCount: _conversations.length,
-              itemBuilder: (context, index) {
-                final item = _conversations[index];
-                return ListTile(
-                  dense: true,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  selected: _conversation?.id == item.id,
-                  selectedTileColor: Theme.of(context)
-                      .colorScheme
-                      .secondaryContainer,
-                  title: Text(
-                    item.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Text(
-                    MaterialLocalizations.of(context)
-                        .formatShortDate(item.updatedAt.toLocal()),
-                  ),
-                  onTap: _busy
-                      ? null
-                      : () {
-                          closeDrawer();
-                          unawaited(_open(item));
-                        },
-                  trailing: PopupMenuButton<String>(
-                    enabled: !_busy,
-                    tooltip: '更多对话操作',
-                    onSelected: (_) => unawaited(_delete(item)),
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'delete', child: Text('删除对话')),
+          // 底部柔和渐隐遮罩 + 悬浮操作栏（仿 GPT 手机端侧栏底部）
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: IgnorePointer(
+              ignoring: false,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(16, 28, 16, 14),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      bg.withValues(alpha: 0),
+                      bg.withValues(alpha: 0.92),
+                      bg,
                     ],
                   ),
-                );
-              },
+                ),
+                child: Row(
+                  children: [
+                    Material(
+                      color: colors.primary,
+                      borderRadius: BorderRadius.circular(26),
+                      elevation: 0,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(26),
+                        onTap: _busy || _storageFailed
+                            ? null
+                            : () {
+                                closeDrawer();
+                                _newChat();
+                              },
+                        child: Container(
+                          height: 46,
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(26),
+                            boxShadow: [
+                              BoxShadow(
+                                color: colors.primary.withValues(alpha: 0.28),
+                                blurRadius: 12,
+                                offset: const Offset(0, 4),
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.edit_square,
+                                size: 18,
+                                color: colors.onPrimary,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                '新建',
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  color: colors.onPrimary,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    Container(
+                      height: 46,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      decoration: BoxDecoration(
+                        color: pillBg,
+                        borderRadius: BorderRadius.circular(26),
+                        boxShadow: [
+                          BoxShadow(
+                            color: shadowColor,
+                            blurRadius: 12,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: '搜索对话',
+                            icon: Icon(
+                              Icons.search_rounded,
+                              size: 21,
+                              color: colors.onSurface,
+                            ),
+                            onPressed: () =>
+                                setState(() => _searching = !_searching),
+                          ),
+                          IconButton(
+                            tooltip: '设置',
+                            icon: Icon(
+                              Icons.settings_outlined,
+                              size: 21,
+                              color: colors.onSurface,
+                            ),
+                            onPressed: () {
+                              closeDrawer();
+                              _navigateTo('/device');
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.receipt_long_outlined),
-            title: const Text('任务中心'),
-            onTap: () {
-              closeDrawer();
-              context.push('/agent-jobs');
-            },
           ),
         ],
       ),
@@ -459,36 +1045,37 @@ class _ChatWorkspaceState extends State<_ChatWorkspace> {
       );
     }
     if (_messages.isEmpty && !_sending && _sendError == null) {
+      final now = DateTime.now();
+      final greeting = now.hour < 11
+          ? '早上好，喵伴'
+          : now.hour < 18
+          ? '下午好，喵伴'
+          : '晚上好，喵伴';
+      final subtitle = now.hour < 18 ? '今天在想些什么？' : '今晚在想些什么？';
+      final theme = Theme.of(context);
+      final colors = theme.colorScheme;
       return Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 32),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              CircleAvatar(
-                radius: 28,
-                backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-                foregroundColor: Theme.of(context)
-                    .colorScheme
-                    .onPrimaryContainer,
-                child: const Icon(Icons.pets_rounded, size: 28),
-              ),
-              const SizedBox(height: 18),
               Text(
-                '今天想聊些什么？',
-                style: Theme.of(context).textTheme.headlineSmall,
+                greeting,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: colors.onSurface,
+                ),
               ),
-              const SizedBox(height: 14),
-              ActionChip(
-                label: const Text('帮我想想毕设演示怎么开场'),
-                onPressed: () {
-                  const prompt = '帮我想想毕设演示怎么开场。';
-                  _input.value = TextEditingValue(
-                    text: prompt,
-                    selection: TextSelection.collapsed(offset: prompt.length),
-                  );
-                  _focus.requestFocus();
-                },
+              const SizedBox(height: 8),
+              Text(
+                subtitle,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w400,
+                  color: colors.onSurfaceVariant,
+                ),
               ),
             ],
           ),
@@ -504,18 +1091,15 @@ class _ChatWorkspaceState extends State<_ChatWorkspace> {
         constraints: const BoxConstraints(maxWidth: 760),
         child: ListView.builder(
           controller: _scroll,
-          reverse: true,
+          reverse: false,
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
           itemCount: _messages.length + (showStatus ? 1 : 0),
           itemBuilder: (context, index) {
-            if (showStatus && index == 0) {
+            if (showStatus && index == _messages.length) {
               return _status(canRetry: unanswered);
             }
-            final offset = index - (showStatus ? 1 : 0);
-            return _ChatBubble(
-              message: _messages[_messages.length - 1 - offset],
-            );
+            return _ChatBubble(message: _messages[index]);
           },
         ),
       ),
@@ -559,47 +1143,153 @@ class _ChatWorkspaceState extends State<_ChatWorkspace> {
     );
   }
 
-  Widget _composer() => Center(
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 760),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _input,
-                focusNode: _focus,
-                enabled: !_loading && !_storageFailed,
-                minLines: 1,
-                maxLines:
-                    MediaQuery.viewInsetsOf(context).bottom > 0 && _robotVisible
-                    ? 2
-                    : 4,
-                maxLength: 2000,
-                textCapitalization: TextCapitalization.sentences,
-                textInputAction: TextInputAction.newline,
-                decoration: const InputDecoration(
-                  hintText: '发消息给喵伴',
-                  counterText: '',
+  Widget _composer() {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final capsuleBg = dark ? const Color(0xff1a272f) : Colors.white;
+    final shadowColor = Colors.black.withValues(alpha: dark ? 0.28 : 0.07);
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 14),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: capsuleBg,
+              borderRadius: BorderRadius.circular(30),
+              boxShadow: [
+                BoxShadow(
+                  color: shadowColor,
+                  blurRadius: 16,
+                  offset: const Offset(0, 4),
                 ),
-              ),
+              ],
             ),
-            const SizedBox(width: 8),
-            ValueListenableBuilder<TextEditingValue>(
+            child: ValueListenableBuilder<TextEditingValue>(
               valueListenable: _input,
-              builder: (context, value, _) => IconButton.filled(
-                tooltip: '发送消息',
-                onPressed: _busy || _storageFailed || value.text.trim().isEmpty
-                    ? null
-                    : () => _send(),
-                icon: const Icon(Icons.arrow_upward_rounded),
-              ),
+              builder: (context, value, _) {
+                final hasText = value.text.trim().isNotEmpty;
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    IconButton(
+                      tooltip: '更多工具',
+                      onPressed: _loading || _storageFailed
+                          ? null
+                          : _showQuickActionsSheet,
+                      icon: Icon(
+                        Icons.add_rounded,
+                        size: 24,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: _input,
+                        focusNode: _focus,
+                        enabled: !_loading && !_storageFailed,
+                        minLines: 1,
+                        maxLines:
+                            MediaQuery.viewInsetsOf(context).bottom > 0 &&
+                                _robotVisible
+                            ? 2
+                            : 4,
+                        maxLength: 2000,
+                        textAlign: hasText ? TextAlign.start : TextAlign.center,
+                        textCapitalization: TextCapitalization.sentences,
+                        textInputAction: TextInputAction.newline,
+                        decoration: InputDecoration(
+                          hintText: '询问 喵伴',
+                          hintStyle: theme.textTheme.bodyLarge?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                          counterText: '',
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (hasText)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 2),
+                        child: IconButton.filled(
+                          tooltip: '发送消息',
+                          style: IconButton.styleFrom(
+                            minimumSize: const Size(38, 38),
+                            padding: EdgeInsets.zero,
+                          ),
+                          onPressed: _busy || _storageFailed
+                              ? null
+                              : () => _send(),
+                          icon: const Icon(
+                            Icons.arrow_upward_rounded,
+                            size: 20,
+                          ),
+                        ),
+                      )
+                    else
+                      IconButton(
+                        tooltip: '语音输入',
+                        onPressed: _loading || _storageFailed
+                            ? null
+                            : () => _navigateTo('/assistant?record=1'),
+                        icon: Icon(
+                          Icons.mic_none_rounded,
+                          size: 23,
+                          color: colors.onSurface,
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
-          ],
+          ),
         ),
       ),
+    );
+  }
+}
+
+class _TwoLineMenuIcon extends StatelessWidget {
+  const _TwoLineMenuIcon({required this.color});
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 18,
+    height: 14,
+    child: Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 18,
+          height: 2,
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+        const SizedBox(height: 5),
+        Container(
+          width: 12,
+          height: 2,
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+      ],
     ),
   );
 }

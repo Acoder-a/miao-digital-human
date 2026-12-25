@@ -8,7 +8,9 @@ class VerdureAssetServer {
   static Future<HttpServer>? _starting;
 
   static Future<Uri> page(String file) async {
-    if (file != 'index.html' && file != 'call.html') {
+    if (file != 'index.html' &&
+        file != 'call.html' &&
+        file != 'whale_pet/whale.html') {
       throw ArgumentError.value(file, 'file');
     }
     final server = await (_starting ??= _start());
@@ -37,13 +39,17 @@ class VerdureAssetServer {
         request.response.statusCode = HttpStatus.notFound;
         return;
       }
-      final bytes = await rootBundle.load('assets/verdure_studio$path');
+      final assetKey = path.startsWith('/whale_pet/')
+          ? 'assets$path'
+          : 'assets/verdure_studio$path';
+      final bytes = await rootBundle.load(assetKey);
       request.response.headers.contentType = switch (path.split('.').last) {
         'html' => ContentType.html,
         'js' => ContentType('application', 'javascript', charset: 'utf-8'),
         'css' => ContentType('text', 'css', charset: 'utf-8'),
         'webp' => ContentType('image', 'webp'),
         'png' => ContentType('image', 'png'),
+        'webm' => ContentType('video', 'webm'),
         'json' => ContentType.json,
         _ => ContentType.binary,
       };

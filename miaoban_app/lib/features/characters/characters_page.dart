@@ -90,11 +90,6 @@ class CharactersPage extends StatelessWidget {
                 label: const Text('设为默认'),
               ),
               OutlinedButton.icon(
-                onPressed: () => context.push('/display'),
-                icon: const Icon(Icons.watch_outlined),
-                label: const Text('模拟圆屏'),
-              ),
-              OutlinedButton.icon(
                 onPressed: () => guarded(context, () => _import(context)),
                 icon: const Icon(Icons.file_upload_outlined),
                 label: const Text('导入 IP'),
@@ -200,9 +195,6 @@ class CharactersPage extends StatelessWidget {
                 ),
               ),
             ),
-          ),
-          const InfoCard(
-            '支持手机可解码的静态图片与 GIF。圆屏预览模拟 240×240 显示；硬件动画格式将在固件阶段单独适配。',
           ),
         ],
       ),

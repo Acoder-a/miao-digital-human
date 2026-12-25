@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+  }
+  video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    transform: scale(1.26);
+    background: transparent;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="pet" autoplay loop muted playsinline poster="/whale_pet/poster.webp" src="/whale_pet/breathing.webm"></video>
+</div>
+<script>
+(function() {
+  const video = document.getElementById('pet');
+  const clips = {
+    idle: '/whale_pet/breathing.webm',
+    thinking: '/whale_pet/deep_thought.webm',
+    listening: '/whale_pet/attentive_listening.webm',
+    dragging: '/whale_pet/dragged_in_midair.webm',
+    wave: '/whale_pet/cheerful_wave.webm',
+    hop: '/whale_pet/happy_hop.webm',
+    giggle: '/whale_pet/ticklish_giggle.webm',
+    bubbles: '/whale_pet/whale_bubbles.webm'
+  };
+  const reacts = ['wave', 'hop', 'giggle', 'bubbles'];
+  let baseState = 'idle';
+  let currentSrc = clips.idle;
+  let reactTimer = null;
+  let autoTimer = null;
+  let dragging = false;
+  let reactIdx = 0;
+
+  function playClip(name, loop) {
+    const src = clips[name] || clips.idle;
+    video.loop = loop;
+    if (currentSrc !== src) {
+      currentSrc = src;
+      video.src = src;
+    }
+    video.play().catch(function(){});
+  }
+
+  function scheduleAutoAction() {
+    if (autoTimer) clearTimeout(autoTimer);
+    const delay = 10000 + Math.floor(Math.random() * 7000);
+    autoTimer = setTimeout(function() {
+      if (!dragging && baseState === 'idle' && !reactTimer) {
+        window.whalePet.interact();
+      }
+      scheduleAutoAction();
+    }, delay);
+  }
+
+  window.whalePet = {
+    setState: function(state) {
+      baseState = clips[state] ? state : 'idle';
+      if (!reactTimer && !dragging) playClip(baseState, true);
+    },
+    setDragging: function(active) {
+      dragging = !!active;
+      if (reactTimer) { clearTimeout(reactTimer); reactTimer = null; }
+      playClip(dragging ? 'dragging' : baseState, true);
+    },
+    interact: function() {
+      if (dragging) return;
+      if (reactTimer) clearTimeout(reactTimer);
+      const next = reacts[reactIdx % reacts.length];
+      reactIdx++;
+      playClip(next, false);
+      reactTimer = setTimeout(function() {
+        reactTimer = null;
+        if (!dragging) playClip(baseState, true);
+      }, 2800);
+    },
+    dispose: function() {
+      if (reactTimer) clearTimeout(reactTimer);
+      if (autoTimer) clearTimeout(autoTimer);
+      video.pause();
+      video.removeAttribute('src');
+    }
+  };
+  scheduleAutoAction();
+
+  video.addEventListener('ended', function() {
+    if (!video.loop) {
+      if (reactTimer) { clearTimeout(reactTimer); reactTimer = null; }
+      playClip(baseState, true);
+    }
+  });
+
+  function notifyReady() {
+    try { window.VerdureBridge && window.VerdureBridge.postMessage(JSON.stringify({ type: 'ready' })); } catch (_) {}
+  }
+  video.addEventListener('loadeddata', notifyReady, { once: true });
+  setTimeout(notifyReady, 600);
+})();
+</script>
+</body>
+</html>

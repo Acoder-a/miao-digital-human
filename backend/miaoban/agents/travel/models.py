@@ -24,7 +24,7 @@ class TravelPreferences(BaseModel):
     people: int = Field(default=1, ge=1, le=20)
     budget: float = Field(gt=0, le=1000000)
     hotel_budget: float | None = Field(default=None, gt=0, le=100000)
-    transport_mode: str = Field(default="智能选择", max_length=20)
+    transport_mode: str = Field(default="智能对比", max_length=20)
     preferences: list[str] = Field(default_factory=list, max_length=10)
 
 

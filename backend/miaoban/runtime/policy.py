@@ -14,6 +14,7 @@ ALLOWED_ACTIONS = {
     "expression": {"event"},
     "travel": {"plan_travel"},
     "chronicle": {"collect_sources", "compose_narrative", "render_chronicle"},
+    "sandbox": {"workspace_task"},
 }
 
 

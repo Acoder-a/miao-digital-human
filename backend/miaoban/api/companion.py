@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import hmac
+import os
 import re
 import time
 from pathlib import Path
@@ -18,9 +19,11 @@ from fastapi.responses import FileResponse
 
 from miaoban.context.memory import extract_call_facts, profile_call_ids
 from miaoban.models import ModelError
+from miaoban.models.dafeiyu_rvc import DafeiyuRvcConverter
+from miaoban.models.feiyu_tts import FeiyuVoiceClient
 from miaoban.models.tts import CloudCompanionSpeech
 from miaoban.realtime.call import handle_realtime_call
-from miaoban.realtime.companion import CompanionChat
+from miaoban.realtime.companion import CompanionChat, CompanionSpeech
 from miaoban.realtime.personality import PERSONALITIES
 from miaoban.realtime.personality import catalogue as personality_catalogue
 
@@ -404,6 +407,7 @@ def register_companion(app, audio, auth, authorized, base_settings, companion, c
     @app.post("/api/v1/companion/calls/{call_id}/turns", dependencies=[Depends(authorized)])
     async def companion_turn(call_id: str, voice: str = Form(default=CloudCompanionSpeech.DEFAULT_VOICE),
                              text: str = Form(default=""),
+                             character: str = Form(default=""),
                              audio_file: UploadFile | None = File(default=None),
                              screen_image: UploadFile | None = File(default=None)):
         call = companion.call(call_id)
@@ -433,7 +437,19 @@ def register_companion(app, audio, auth, authorized, base_settings, companion, c
         if not profile:
             raise HTTPException(404, "陪伴人物已删除")
         profile["personality"] = companion.personality()
-        if not speech.ready():
+        if character == "dafeiyu":
+            profile["name"] = "大肥鱼"
+        elif character == "miaoban":
+            profile["name"] = "喵伴"
+
+        kokoro_dir = os.getenv("MIAOBAN_KOKORO_MODEL_DIR", "").strip()
+        if not kokoro_dir or not Path(kokoro_dir).is_dir():
+            fallback_dir = Path(__file__).resolve().parents[3] / "models" / "kokoro-zh"
+            if fallback_dir.is_dir():
+                kokoro_dir = str(fallback_dir)
+        local_tts = CompanionSpeech(model_dir=kokoro_dir) if kokoro_dir else None
+        local_ready = bool(local_tts and local_tts.ready())
+        if not local_ready and not speech.ready():
             raise HTTPException(503, "中文语音模型尚未就绪")
         temp = None
         try:
@@ -453,11 +469,48 @@ def register_companion(app, audio, auth, authorized, base_settings, companion, c
             output = settings.data_dir / "companion" / "replies" / f"{uuid4()}.wav"
             actual_voice = (profile.get("clone_voice_id")
                             if profile.get("clone_state") == "ready" else None)
-            await speech.speak(reply, actual_voice or
-                               (profile["voice"] if profile["id"] != "miaoban" else voice),
-                               output, emotion=companion_chat.emotion_for(user_text, reply)["emotion"],
-                               personality=profile["personality"])
-            turn = companion.save_turn(call_id, user_text, reply, str(output))
+            audio_saved = ""
+            # 大肥鱼优先走：本地 Kokoro 基础中文女声 -> HermitST/dafeiyu-rvc 日常说话版 RVC 模型（48k/RMVPE/ContentVec）。
+            if character == "dafeiyu" and local_ready and local_tts is not None:
+                rvc = DafeiyuRvcConverter.shared()
+                if rvc.ready():
+                    base_wav = output.with_suffix(".base.wav")
+                    try:
+                        await local_tts.speak(reply, "zf_001", base_wav)
+                        if base_wav.is_file() and base_wav.stat().st_size > 44:
+                            if await rvc.convert(base_wav, output):
+                                audio_saved = str(output)
+                    except Exception:
+                        output.unlink(missing_ok=True)
+                    finally:
+                        base_wav.unlink(missing_ok=True)
+            # 若 RVC 不可用，则回退到本地 CosyVoice3 服务。
+            if not audio_saved and character == "dafeiyu":
+                feiyu_style = "gentle" if profile.get("personality") in ("gentle", "shy", "sleepy") else "cute"
+                if await FeiyuVoiceClient().speak(reply, output, style=feiyu_style):
+                    audio_saved = str(output)
+            # 喵伴（及大肥鱼最终兜底）使用本机 Kokoro 中文语音模型，彻底摆脱云端 TTS 依赖。
+            if not audio_saved and local_ready and local_tts is not None:
+                local_voice = (
+                    voice if voice in CompanionSpeech.VOICES
+                    else ("zf_003" if character == "dafeiyu" else "zf_001")
+                )
+                try:
+                    await local_tts.speak(reply, local_voice, output)
+                    if output.is_file() and output.stat().st_size > 0:
+                        audio_saved = str(output)
+                except Exception:
+                    output.unlink(missing_ok=True)
+            if not audio_saved and speech.ready():
+                try:
+                    await speech.speak(reply, actual_voice or
+                                       (profile["voice"] if profile["id"] != "miaoban" else voice),
+                                       output, emotion=companion_chat.emotion_for(user_text, reply)["emotion"],
+                                       personality=profile["personality"])
+                    audio_saved = str(output)
+                except ModelError:
+                    output.unlink(missing_ok=True)
+            turn = companion.save_turn(call_id, user_text, reply, audio_saved)
             result = ({key: value for key, value in turn.items() if key != "audio_path"} |
                       {"emotion": companion_chat.emotion_for(user_text, reply)})
             suggestion = CompanionChat.suggested_action(user_text, has_visual_input=screen is not None)

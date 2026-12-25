@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
 
 from miaoban.agents import Context, ToolRegistry, build_manager
@@ -23,15 +23,19 @@ from miaoban.agents.router import (
 from miaoban.context.builder import ContextBuilder
 from miaoban.context.history import PersistentSessionManager
 from miaoban.context.memory import search_memory as retrieve_memory
+from miaoban.context.user_persona import UserPersonaStore
+from miaoban.context.video_digest import VideoDigestStore
 from miaoban.infra.auth import AuthStore
 from miaoban.infra.config import Settings
 from miaoban.infra.discovery import start_discovery, stop_discovery
+from miaoban.infra.observability import AITracer, log_event
 from miaoban.infra.store import Store
 from miaoban.models import AudioInputAdapter, ImageClient, LLMClient
 from miaoban.models.tts import CloudCompanionSpeech
 from miaoban.realtime.companion import CompanionChat, CompanionStore
 from miaoban.runtime.checkpoint import AccountCheckpoints
 from miaoban.runtime.lifecycle import AgentOrchestrator, AgentRuntime
+from miaoban.runtime.scheduled_tasks import ScheduledTaskStore, run_scheduler_loop
 from miaoban.runtime.scheduler import TaskScheduler
 from miaoban.tools.demo_mcp import server_command
 from miaoban.tools.gateway import ToolGateway
@@ -48,7 +52,10 @@ from .companion import register_companion
 from .expressions import register_expressions
 from .jobs import register_jobs
 from .media import register_media
+from .persona_video import register_persona_video
 from .reports import register_reports
+from .sandbox import register_sandbox
+from .scheduled_tasks import register_scheduled_tasks
 from .schemas import MemoryArgs, PhotoArgs
 from .tasks import register_tasks
 
@@ -82,6 +89,10 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
         harness: AgentRuntime
         gateway: ToolGateway
         travel: TravelPlanningSkill
+        user_persona: UserPersonaStore
+        videos: VideoDigestStore
+        scheduled_tasks: ScheduledTaskStore
+        tracer: AITracer
 
     class RuntimeRegistry:
         def __init__(self):
@@ -99,6 +110,8 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
             user_settings = replace(base_settings, data_dir=data_dir.resolve())
             store = Store(user_settings.data_dir / "miaoban.db")
             companion = CompanionStore(user_settings.data_dir / "companion.db")
+            user_persona = UserPersonaStore(user_settings.data_dir / "user_persona.db")
+            videos = VideoDigestStore(user_settings.data_dir / "video_digest.db")
             llm = LLMClient(user_settings, store, llm_transport)
             image = ImageClient(llm)
             tools = ToolRegistry(store)
@@ -149,10 +162,12 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
             context_builder = ContextBuilder(store)
 
             async def harness_chat(text: str, turns: list[dict]):
+                await asyncio.to_thread(user_persona.observe_message, text, source="chat")
                 pairs, facts = await asyncio.to_thread(context_builder.chat, text, turns[:-1])
+                persona_context = await asyncio.to_thread(user_persona.prompt_context)
                 return await companion_chat.reply(
                     {"id": "miaoban", "name": "喵伴", "personality": companion.personality()},
-                    pairs, facts, text, llm)
+                    pairs, facts, text, llm, user_persona_context=persona_context)
             harness = AgentRuntime(decision, AgentOrchestrator(planner, scheduler, gateway,
                 max_steps=user_settings.harness_max_steps),
                 max_steps=user_settings.harness_max_steps,
@@ -161,7 +176,9 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
                 journal=scheduler.journal)
             scheduler.events = harness.events
             runtime = UserRuntime(username, user_settings, store, llm, image,
-                                  tools, manager, scheduler, companion, harness, gateway, travel)
+                                  tools, manager, scheduler, companion, harness, gateway, travel,
+                                  user_persona, videos, ScheduledTaskStore(store),
+                                  AITracer(user_settings.data_dir))
             self.items[username] = runtime
             return runtime
 
@@ -212,7 +229,33 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
         registry.get()
         zc = await asyncio.to_thread(
             start_discovery, int(os.getenv("MIAOBAN_PORT", "8000")))
+        sched_task = asyncio.create_task(run_scheduler_loop(registry, interval_seconds=30.0))
+
+        async def _prewarm_voice():
+            try:
+                from miaoban.models.dafeiyu_rvc import DafeiyuRvcConverter
+                from miaoban.realtime.companion import CompanionSpeech
+
+                kokoro_dir = os.getenv("MIAOBAN_KOKORO_MODEL_DIR", "").strip()
+                if not kokoro_dir or not Path(kokoro_dir).is_dir():
+                    fallback = Path(__file__).resolve().parents[3] / "models" / "kokoro-zh"
+                    if fallback.is_dir():
+                        kokoro_dir = str(fallback)
+                if kokoro_dir:
+                    tts = CompanionSpeech(model_dir=kokoro_dir)
+                    if tts.ready():
+                        warm_wav = base_settings.data_dir / "_warmup.wav"
+                        await tts.speak("好", "zf_001", warm_wav)
+                        warm_wav.unlink(missing_ok=True)
+                await DafeiyuRvcConverter.shared().warmup()
+            except Exception:
+                pass
+
+        prewarm_task = asyncio.create_task(_prewarm_voice())
         yield
+        prewarm_task.cancel()
+        sched_task.cancel()
+        await asyncio.gather(prewarm_task, sched_task, return_exceptions=True)
         if zc is not None:
             await asyncio.to_thread(stop_discovery, zc)
         await speech.close()
@@ -242,13 +285,28 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
                     hmac.compare_digest(legacy, base_settings.app_token)):
                 username = "_legacy"
         marker = runtime_context.set(registry.get(username)) if username else None
+        request_id = request.headers.get("X-Request-Id") or str(uuid4())
+        started_at = asyncio.get_running_loop().time()
         try:
             if marker is not None and request.method in {"POST", "PATCH", "PUT", "DELETE"}:
-                request_key = request.headers.get("Idempotency-Key") or str(uuid4())
+                request_key = request.headers.get("Idempotency-Key") or request_id
                 journal = runtime_context.get().scheduler.journal
                 with journal.calls.scope(request_key, request.method + ":" + request.url.path):
-                    return await call_next(request)
-            return await call_next(request)
+                    response = await call_next(request)
+            else:
+                response = await call_next(request)
+            response.headers["X-Request-Id"] = request_id
+            elapsed_ms = int((asyncio.get_running_loop().time() - started_at) * 1000)
+            if request.url.path.startswith("/api/"):
+                log_event(
+                    "http_request",
+                    request_id=request_id,
+                    method=request.method,
+                    path=request.url.path,
+                    status=response.status_code,
+                    duration_ms=elapsed_ms,
+                )
+            return response
         finally:
             if marker is not None:
                 runtime_context.reset(marker)
@@ -289,6 +347,17 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
             "audio_verified": audio.verified,
             "audio_model_ready": audio.model_ready()}
 
+    @app.get("/download/apk")
+    async def download_apk():
+        apk = Path(__file__).resolve().parents[3] / "miaoban-latest-release.apk"
+        if not apk.is_file():
+            raise HTTPException(404, "最新安装包尚未生成")
+        return FileResponse(
+            apk,
+            media_type="application/vnd.android.package-archive",
+            filename="miaoban-latest-release.apk",
+        )
+
 
     def submit(kind: str, payload: dict):
         plan = planner.plan(kind, payload)
@@ -309,6 +378,9 @@ def create_app(settings: Settings | None = None, llm_transport=None) -> FastAPI:
     register_tasks(app, authorized, store, submit)
     register_expressions(app, audio, authorized, image, llm, manager, settings, store, tools)
     register_account(app, authorized, companion, runtime_context, scheduler, settings, store)
+    register_persona_video(app, authorized, runtime_context)
+    register_scheduled_tasks(app, authorized, runtime_context)
+    register_sandbox(app, authorized, runtime_context, submit)
     return app
 
 

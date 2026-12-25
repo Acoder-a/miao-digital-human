@@ -93,6 +93,10 @@ class ExecutionEvaluator:
         elif step.agent_id == "chronicle":
             from miaoban.agents.chronicle import verify_chronicle
             return verify_chronicle(step.action, result, inputs or {}, context)
+        elif step.action == "workspace_task":
+            if not isinstance(result.get("summary"), str) or not result["summary"].strip():
+                raise ValueError("工作区沙箱结果无效")
+            return {"check": "sandbox_workspace", "engine": str(result.get("engine") or "unknown")}
         raise ValueError("缺少 Agent 步骤校验规则")
 
     async def repair(self, step, inputs, context):

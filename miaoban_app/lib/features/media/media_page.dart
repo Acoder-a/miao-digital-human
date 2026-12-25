@@ -437,7 +437,10 @@ class _MediaPageState extends State<MediaPage> with WidgetsBindingObserver {
                   ),
                 TextButton.icon(
                   onPressed: () => guarded(context, () async {
-                    if (!await confirmDelete(context, e.title)) return;
+                    if (e.kind != MediaKind.audio &&
+                        !await confirmDelete(context, e.title)) {
+                      return;
+                    }
                     await video?.pause();
                     await audio?.stop();
                     await app.deleteMedia(e);

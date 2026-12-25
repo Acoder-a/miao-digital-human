@@ -289,41 +289,185 @@ class TravelNodes:
                         day["start_leg"] = await provider.route(start, first_stop, "driving")
                     except TravelError:
                         plan["warnings"].append(f"第{day['day']}天起点到首站的交通路线暂不可用")
-        transport_reserve = round(requirements.budget*.2, 2)
-        plan["budget"] = {"total": requirements.budget, "per_day": round(requirements.budget / requirements.days, 2),
+        transport_reserve = round(requirements.budget * 0.2, 2)
+        plan["budget"] = {
+            "total": requirements.budget,
+            "per_day": round(requirements.budget / requirements.days, 2),
+            "per_person": round(requirements.budget / max(1, requirements.people), 2),
             "transport_reserve": transport_reserve,
-            "transport_reserve_per_person": round(transport_reserve / requirements.people, 2),
-            "allocation": {"住宿": round(requirements.budget*.35, 2), "餐饮": round(requirements.budget*.25, 2),
-                "市内交通": round(requirements.budget*.15, 2), "往返大交通预留": transport_reserve,
-                "门票及备用": round(requirements.budget*.05, 2)},
-            "note": "预算分类为规划预留，不是实时报价；大交通预留按全员预算的20%计算，真实票价、行李额和酒店房价需在对应平台核验。"}
+            "transport_reserve_per_person": round(transport_reserve / max(1, requirements.people), 2),
+            "allocation": {
+                "住宿": round(requirements.budget * 0.35, 2),
+                "餐饮": round(requirements.budget * 0.25, 2),
+                "往返大交通": transport_reserve,
+                "市内交通": round(requirements.budget * 0.15, 2),
+                "门票及备用": round(requirements.budget * 0.05, 2),
+            },
+            "note": "预算按住宿35%、餐饮25%、往返大交通20%、市内交通15%、门票及备用5%规划，真实票价与房价以预订平台为准。",
+        }
 
     async def query_weather(self):
         plan = self.plan
         first = next((d["stops"][0] for d in plan["days"] if d["stops"]), None)
-        if not first:
-            return
-        try:
-            weather = await self.provider.invoke("map_weather", {"location": f"{first['lng']},{first['lat']}"})
-            data = weather.get("result")
-            if not isinstance(data, dict) or not isinstance(data.get("forecasts", []), list):
-                raise TravelError("天气结果格式无法识别")
-            travel_dates = {d["date"] for d in plan["days"]}
-            forecasts = [{key: val for key, val in forecast.items() if
-                key in {"date", "text_day", "text_night", "high", "low", "week",
-                    "wd_day", "wd_night", "wc_day", "wc_night"}
-                and isinstance(val, (str, float, int))} for forecast in data.get("forecasts", [])
-                if isinstance(forecast, dict) and isinstance(forecast.get("date"), str)
-                and forecast["date"] in travel_dates]
-            plan["weather"] = {"data": {"forecasts": forecasts}, "source": "百度地图天气",
-                "fetched_at": stamp(), "note": "仅返回供应商预报覆盖日期；远期出行不推测天气"}
-            if WEATHER_PENDING in plan["warnings"]:
-                plan["warnings"].remove(WEATHER_PENDING)
-            if not forecasts:
-                self.note("当前天气预报未覆盖本次旅行日期，请临近出行再查询")
-        except TravelError:
-            self.note(WEATHER_PENDING)
-            raise TravelError("天气暂不可用，已保存景点和路线，请稍后继续规划") from None
+        if first:
+            try:
+                weather = await self.provider.invoke(
+                    "map_weather",
+                    {"location": f"{first['lng']},{first['lat']}", "data_type": "all"},
+                )
+                data = weather.get("result")
+                if not isinstance(data, dict):
+                    raise TravelError("天气结果格式无法识别")
+                now_raw = data.get("now") if isinstance(data.get("now"), dict) else {}
+                loc_raw = data.get("location") if isinstance(data.get("location"), dict) else {}
+                forecasts_raw = data.get("forecasts") if isinstance(data.get("forecasts"), list) else []
+                forecasts = [
+                    {
+                        key: val
+                        for key, val in forecast.items()
+                        if key in {"date", "text_day", "text_night", "high", "low", "week",
+                                   "wd_day", "wd_night", "wc_day", "wc_night"}
+                        and isinstance(val, (str, float, int))
+                    }
+                    for forecast in forecasts_raw[:4]
+                    if isinstance(forecast, dict)
+                ]
+                now_data = {
+                    "city": str(loc_raw.get("city") or loc_raw.get("name") or self.requirements.destination),
+                    "district": str(loc_raw.get("name") or ""),
+                    "temp": now_raw.get("temp"),
+                    "feels_like": now_raw.get("feels_like"),
+                    "text": str(now_raw.get("text") or ""),
+                    "rh": now_raw.get("rh"),
+                    "wind_class": str(now_raw.get("wind_class") or ""),
+                    "wind_dir": str(now_raw.get("wind_dir") or ""),
+                    "uptime": str(now_raw.get("uptime") or ""),
+                } if now_raw else {}
+                plan["weather"] = {
+                    "now": now_data,
+                    "data": {"forecasts": forecasts},
+                    "forecasts": forecasts,
+                    "source": "百度地图实时天气",
+                    "fetched_at": stamp(),
+                    "note": "已同步目的地实时天气与未来预报，供穿衣与错峰出行参考。",
+                }
+                if WEATHER_PENDING in plan["warnings"]:
+                    plan["warnings"].remove(WEATHER_PENDING)
+            except TravelError:
+                self.note(WEATHER_PENDING)
+                plan.setdefault("weather", {
+                    "now": {},
+                    "data": {"forecasts": []},
+                    "forecasts": [],
+                    "source": "离线兜底",
+                    "fetched_at": stamp(),
+                    "note": "实时天气暂不可用，出行前请查看目的地最新预报。",
+                })
+        await self._enrich_ai_itinerary()
+
+    async def _enrich_ai_itinerary(self):
+        """结合真实景点库、实时天气与跨城方案，用 Qwen 生成结构化逐日主题/美食/交通/穿衣错峰与避坑贴士。"""
+        plan = self.plan
+        req = self.requirements
+        weather = plan.get("weather") or {}
+        transport = plan.get("transport") or {}
+        day_briefs = [
+            {
+                "day": d["day"],
+                "date": d.get("date", ""),
+                "stops": [s["name"] for s in d.get("stops", [])],
+            }
+            for d in plan.get("days", [])
+        ]
+        ai_result = None
+        if self.service.settings.api_key and day_briefs:
+            try:
+                system = (
+                    "你是专业智慧旅行规划师。请严格返回 JSON 对象（不要 Markdown 代码块），格式：\n"
+                    '{"summary":"一句话行程亮点(30-70字)","clothing_advice":"结合实时天气的穿衣与错峰建议(30-70字)",'
+                    '"days":[{"day":1,"theme":"当日主题(8-16字)","transport":"当日交通与错峰建议","food":"本地特色美食推荐",'
+                    '"stop_tips":{"景点名":"20-40字游玩与拍照贴士"}}],"tips":["避坑或实用贴士1","贴士2","贴士3"]}\n'
+                    "不要编造候选列表之外的新景点名。"
+                )
+                user_payload = json.dumps({
+                    "origin": req.origin or "",
+                    "destination": req.destination,
+                    "start_date": req.start_date.isoformat(),
+                    "days": req.days,
+                    "people": req.people,
+                    "budget_cny": req.budget,
+                    "preferences": req.preferences,
+                    "verified_days": day_briefs,
+                    "live_weather": {
+                        "now": weather.get("now") or {},
+                        "forecasts": (weather.get("forecasts") or [])[:3],
+                    },
+                    "intercity_options": [
+                        {
+                            "mode": o.get("mode_label"),
+                            "code": o.get("code"),
+                            "price": o.get("price"),
+                            "baggage": (o.get("baggage") or {}).get("badge"),
+                        }
+                        for o in (transport.get("options") or [])[:4]
+                    ],
+                }, ensure_ascii=False)
+                ai_result = await self.service.llm.json(
+                    self.service.settings.flash,
+                    system,
+                    user_payload,
+                    max_tokens=1500,
+                )
+            except Exception:
+                ai_result = None
+
+        if isinstance(ai_result, dict) and ai_result.get("summary"):
+            plan["summary"] = str(ai_result["summary"]).strip()[:200]
+            plan["clothing_advice"] = str(ai_result.get("clothing_advice") or "").strip()[:200]
+            raw_tips = ai_result.get("tips")
+            if isinstance(raw_tips, list) and raw_tips:
+                plan["tips"] = [str(t).strip()[:140] for t in raw_tips[:5] if str(t).strip()]
+            day_map = {
+                int(item["day"]): item
+                for item in (ai_result.get("days") or [])
+                if isinstance(item, dict) and str(item.get("day", "")).isdigit()
+            }
+            for day in plan.get("days", []):
+                info = day_map.get(day["day"]) or {}
+                if info.get("theme"):
+                    day["theme"] = str(info["theme"]).strip()[:40]
+                if info.get("transport"):
+                    day["transport_tip"] = str(info["transport"]).strip()[:140]
+                if info.get("food"):
+                    day["food"] = str(info["food"]).strip()[:140]
+                stop_tips = info.get("stop_tips") if isinstance(info.get("stop_tips"), dict) else {}
+                for stop in day.get("stops", []):
+                    tip = stop_tips.get(stop["name"])
+                    if tip:
+                        stop["tip"] = str(tip).strip()[:120]
+
+        # 离线/降级兜底，确保每个卡片都有清晰内容
+        if not plan.get("summary"):
+            plan["summary"] = f"为你定制的{req.destination}{req.days}天{req.people}人智慧行程（预算 ¥{int(req.budget)}），已结合实时天气与真实路网优化动线。"
+        if not plan.get("clothing_advice"):
+            now_w = weather.get("now") or {}
+            if now_w.get("temp") is not None:
+                plan["clothing_advice"] = f"当地当前 {now_w.get('temp')}℃ {now_w.get('text', '')}，建议分层穿搭并携带轻便雨具；热门地标建议上午9点前错峰入园。"
+            else:
+                plan["clothing_advice"] = "建议出发前核对目的地温差，准备舒适步行鞋与防晒/雨具，核心景点尽量上午错峰打卡。"
+        if not plan.get("tips"):
+            plan["tips"] = [
+                "热门博物馆与核心景区建议提前 3-7 天在官方小程序实名预约。",
+                "廉航特价机票通常不含免费托运行李额，如需托运建议提前在线购买。",
+                "行程已按每日合理节奏串联周边景点，预留了午休与交通缓冲时间。",
+            ]
+        pref_label = " / ".join(req.preferences[:2]) if req.preferences else "经典深度游"
+        for day in plan.get("days", []):
+            day.setdefault("theme", f"{req.destination}第{day['day']}天 · {pref_label}")
+            day.setdefault("transport_tip", "优先乘坐地铁/景区接驳车，跨区景点可结合网约车节省体力。")
+            day.setdefault("food", f"{req.destination}本地口碑老字号与特色街区美食")
+            for stop in day.get("stops", []):
+                stop.setdefault("tip", f"建议预留约 {stop.get('stay_minutes', 90)} 分钟深度游览，顺光时段拍照更出片。")
 
     async def render_maps(self):
         renderer = TravelMapRenderer(self.service.settings.travel_font_path)

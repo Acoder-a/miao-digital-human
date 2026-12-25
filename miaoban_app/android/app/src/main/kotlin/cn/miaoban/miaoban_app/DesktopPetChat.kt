@@ -51,7 +51,17 @@ class DesktopPetChat(private val result: (Reply?, String?) -> Unit) {
     private var pendingSuggestion: SuggestedAction? = null
     var busy = false; private set
     private var closed = false
-    private val voice = "longanlingxin_v3.1"
+    @Volatile private var character = "dafeiyu"
+    private val voice: String
+        get() = if (character == "dafeiyu") "zf_003" else "zf_001"
+
+    fun setCharacter(next: String) {
+        val normalized = if (next == "miaoban") "miaoban" else "dafeiyu"
+        if (character != normalized) {
+            character = normalized
+            callId = null
+        }
+    }
 
     fun configure(next: Session?) {
         if (next == session) return
@@ -84,7 +94,10 @@ class DesktopPetChat(private val result: (Reply?, String?) -> Unit) {
                 val safeId = encode(id)
                 val boundary = "MiaobanDesktop${System.nanoTime()}"
                 val form = java.io.ByteArrayOutputStream()
-                form.write(("--$boundary\r\nContent-Disposition: form-data; name=\"voice\"\r\n\r\n$voice\r\n" +
+                val activeVoice = voice
+                val activeCharacter = character
+                form.write(("--$boundary\r\nContent-Disposition: form-data; name=\"voice\"\r\n\r\n$activeVoice\r\n" +
+                    "--$boundary\r\nContent-Disposition: form-data; name=\"character\"\r\n\r\n$activeCharacter\r\n" +
                     "--$boundary\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\n${text.take(2000)}\r\n").toByteArray(Charsets.UTF_8))
                 if (screen != null) {
                     require(screen.size <= 500000) { "屏幕画面过大" }

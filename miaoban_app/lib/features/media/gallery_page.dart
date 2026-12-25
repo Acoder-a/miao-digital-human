@@ -70,11 +70,6 @@ class _GalleryPageState extends State<GalleryPage> {
               icon: const Icon(Icons.add_a_photo_outlined),
               label: const Text('拍照'),
             ),
-            FilledButton.tonalIcon(
-              onPressed: () => context.push('/camera?mode=video'),
-              icon: const Icon(Icons.videocam_outlined),
-              label: const Text('录像'),
-            ),
             OutlinedButton.icon(
               onPressed: importing ? null : () => guarded(context, import),
               icon: const Icon(Icons.file_download_outlined),
@@ -84,22 +79,15 @@ class _GalleryPageState extends State<GalleryPage> {
         ),
         const SizedBox(height: 16),
         Card(
-          color: const Color(0xffe7efea),
+          color: Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xff1a2b36)
+              : const Color(0xffe7efea),
           child: ListTile(
             leading: const Icon(Icons.travel_explore),
             title: const Text('喵伴旅行'),
             subtitle: const Text('真实路线、住宿位置，和喵伴一起写旅行手账'),
             trailing: const Icon(Icons.arrow_forward),
             onTap: () => context.push('/travel'),
-          ),
-        ),
-        Card(
-          child: ListTile(
-            leading: const Icon(Icons.call_outlined),
-            title: const Text('语音陪伴'),
-            subtitle: const Text('和喵伴打电话，也可以创建有独立记忆的陪伴人物'),
-            trailing: const Icon(Icons.arrow_forward),
-            onTap: () => context.push('/companion'),
           ),
         ),
         Card(

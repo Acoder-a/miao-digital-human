@@ -17,7 +17,7 @@ from miaoban.runtime.checkpoint import AccountCheckpoints
 from miaoban.tools.registry import NativeSkill
 from miaoban.models import ImageClient, ModelError
 from miaoban.agents.travel.models import TravelError, TravelPreferences, TravelRequest, TravelSubmission
-from miaoban.agents.travel.provider import BaiduMapsMCPProvider, stamp
+from miaoban.agents.travel.provider import BaiduMapsMCPProvider, bd09_to_gcj02, stamp
 from miaoban.agents.travel.renderer import TravelMapRenderer
 from miaoban.agents.travel.workflow import compile_travel_graph
 
@@ -240,7 +240,7 @@ class TravelPlanningSkill:
             if not requirements.origin:
                 raise TravelError("请先填写出发地后重新规划")
             provider = BaiduMapsMCPProvider(self.gateway, context, plan["audit"], lambda: self.save(plan),
-                api_key=getattr(self.settings, "baidu_maps_api_key", ""))
+                api_key=getattr(self.settings, "baidu_maps_api_key", ""), cache_store=self.store)
             plan["warnings"] = [w for w in plan.get("warnings", [])
                 if not w.startswith(("跨城交通", "地图没有返回可核验的跨城"))]
             plan["transport"] = await self.query_transport(plan, requirements, provider)
@@ -271,6 +271,72 @@ class TravelPlanningSkill:
                 plan["warnings"].append("跨城交通未查询成功，预算仅显示交通预留")
         return transport
 
+    async def route_guide(self, plan_id: str, day: int, mode: str, context) -> dict:
+        """返回某日行程的 GCJ-02 真实地标坐标、真实道路轨迹（步行/骑行/驾车）与实时天气。"""
+        plan = self.get(plan_id)
+        days = plan.get("days") or []
+        day_obj = next((d for d in days if d.get("day") == day), days[0] if days else None)
+        if not day_obj:
+            raise TravelError("当日行程不存在")
+        stops = day_obj.get("stops") or []
+        valid_mode = mode if mode in {"walking", "riding", "driving"} else "walking"
+
+        nodes = []
+        for idx, s in enumerate(stops):
+            glng, glat = bd09_to_gcj02(float(s["lng"]), float(s["lat"]))
+            nodes.append({
+                "id": s.get("id") or f"s{idx + 1}",
+                "step": idx + 1,
+                "name": s.get("name", f"站点 {idx + 1}"),
+                "lat": glat,
+                "lng": glng,
+                "address": s.get("address", ""),
+                "suggested_time": s.get("suggested_time", ""),
+                "stay_minutes": s.get("stay_minutes", 90),
+                "opening_hours": s.get("opening_hours") or "以景区当日公告为准",
+                "tip": s.get("tip") or f"建议停留约 {s.get('stay_minutes', 90)} 分钟，顺光时段拍照更出片。",
+                "map_url": s.get("map_url", ""),
+            })
+
+        if nodes:
+            center = [
+                round(sum(n["lat"] for n in nodes) / len(nodes), 6),
+                round(sum(n["lng"] for n in nodes) / len(nodes), 6),
+            ]
+        else:
+            center = [32.06, 118.85]
+
+        provider = BaiduMapsMCPProvider(
+            self.gateway,
+            context,
+            plan["audit"],
+            lambda: None,
+            api_key=getattr(self.settings, "baidu_maps_api_key", ""),
+            cache_store=self.store,
+        )
+        route_mcp = await provider.route_gcj02(stops, valid_mode) if len(stops) >= 2 else {
+            "mode": valid_mode,
+            "total_distance_m": 0,
+            "total_duration_s": 0,
+            "total_duration_min": 0,
+            "path": [[n["lat"], n["lng"]] for n in nodes],
+            "legs": [],
+            "mcp_verified": False,
+        }
+
+        weather = plan.get("weather") or {}
+        return {
+            "plan_id": plan_id,
+            "day": day_obj.get("day", day),
+            "theme": day_obj.get("theme", ""),
+            "destination": (plan.get("requirements") or {}).get("destination", ""),
+            "center": center,
+            "zoom": 14,
+            "nodes": nodes,
+            "route_mcp": route_mcp,
+            "weather": weather,
+        }
+
     async def build(self, plan, request, context, *, resume=False):
         work = self._work(plan["id"])
         if work is None:
@@ -278,7 +344,7 @@ class TravelPlanningSkill:
             work = {"finished": []}
             self.save(plan, work=work)
         provider = BaiduMapsMCPProvider(self.gateway, context, plan["audit"], lambda: self.save(plan),
-            api_key=getattr(self.settings, "baidu_maps_api_key", ""))
+            api_key=getattr(self.settings, "baidu_maps_api_key", ""), cache_store=self.store)
         config = {"configurable": {"thread_id": self._thread(plan["id"])}, "recursion_limit": 24}
         async with self.checkpoints.session() as saver:
             graph = compile_travel_graph(self, saver, plan, work, request, provider)

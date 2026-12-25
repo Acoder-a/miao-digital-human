@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:go_router/go_router.dart';
 
 import 'app_controller.dart';
+import '../core/models.dart';
 import '../features/home/home_page.dart';
 import '../features/media/gallery_page.dart';
 import '../features/companion/companion_page.dart';
@@ -17,8 +19,13 @@ import '../features/assistant/assistant_page.dart';
 import '../features/assistant/reports_page.dart';
 import '../features/assistant/job_center_page.dart';
 import '../features/assistant/companion_chat_page.dart';
+import '../features/assistant/video_digest_page.dart';
+import '../features/assistant/scheduled_tasks_page.dart';
+import '../features/assistant/ops_and_capabilities_pages.dart';
+import '../features/more/more_hub_page.dart';
 import '../features/tasks/tasks_page.dart';
 import '../features/travel/travel_pages.dart';
+import '../features/travel/travel_discover_pages.dart';
 import '../features/memory/memories_page.dart';
 import '../features/characters/characters_page.dart';
 import '../features/settings/device_page.dart';
@@ -35,7 +42,47 @@ class MiaobanApp extends StatefulWidget {
 
 class _MiaobanAppState extends State<MiaobanApp> with WidgetsBindingObserver {
   static const _desktopPet = MethodChannel('cn.miaoban/desktop_pet');
+  static const _quickRecord = MethodChannel('cn.miaoban/quick_record');
   String? _desktopSessionKey;
+  Future<void> _importPendingQuickRecordings() async {
+    try {
+      final items = await _quickRecord.invokeListMethod<dynamic>(
+        'consumePendingRecordings',
+      );
+      if (items == null || items.isEmpty) return;
+      var added = 0;
+      for (final raw in items.whereType<Map>()) {
+        final path = '${raw['path'] ?? ''}';
+        if (path.isEmpty || !File(path).existsSync()) continue;
+        final createdMs = (raw['created_at_ms'] as num?)?.toInt();
+        final entry = MediaEntry(
+          title: '${raw['title'] ?? '快捷录音'}',
+          path: path,
+          kind: MediaKind.audio,
+          createdAt: createdMs != null
+              ? DateTime.fromMillisecondsSinceEpoch(createdMs)
+              : DateTime.now(),
+          bytes: (raw['bytes'] as num?)?.toInt() ?? File(path).lengthSync(),
+          durationMs: (raw['duration_ms'] as num?)?.toInt() ?? 1000,
+        );
+        await widget.controller.db.addMedia(entry);
+        added++;
+      }
+      if (added > 0) await widget.controller.refresh();
+    } catch (_) {}
+  }
+
+  Future<void> _checkSharedVideoIntent() async {
+    if (!widget.controller.isAuthenticated) return;
+    try {
+      final shared = await _quickRecord.invokeMethod<String>(
+        'consumeSharedText',
+      );
+      if (shared != null && shared.trim().isNotEmpty && mounted) {
+        router.push('/videos', extra: shared.trim());
+      }
+    } catch (_) {}
+  }
   Future<void> _syncDesktopChat() async {
     final controller = widget.controller;
     final base = controller.prefs.getString('backend_url') ?? '';
@@ -100,8 +147,22 @@ class _MiaobanAppState extends State<MiaobanApp> with WidgetsBindingObserver {
       GoRoute(path: '/comic', builder: (_, s) => const ComicPage()),
       GoRoute(path: '/chat', builder: (_, _) => const CompanionChatPage()),
       GoRoute(
+        path: '/videos',
+        builder: (_, s) => VideoDigestPage(
+          initialShareText: s.extra is String ? s.extra as String : null,
+        ),
+      ),
+      GoRoute(
         path: '/travel',
-        builder: (_, s) => const TravelTheme(child: TravelHubPage()),
+        builder: (_, s) => const TravelTheme(child: TravelSmartHubPage()),
+      ),
+      GoRoute(
+        path: '/travel/spot/:id',
+        builder: (_, s) => TravelTheme(
+          child: TravelSpotDetailPage(
+            spotId: int.tryParse(s.pathParameters['id'] ?? '') ?? 1,
+          ),
+        ),
       ),
       GoRoute(
         path: '/travel/new',
@@ -156,6 +217,20 @@ class _MiaobanAppState extends State<MiaobanApp> with WidgetsBindingObserver {
       GoRoute(path: '/device', builder: (_, s) => const DevicePage()),
       GoRoute(path: '/display', builder: (_, s) => const DisplayPage()),
       GoRoute(path: '/agent-jobs', builder: (_, s) => const JobCenterPage()),
+      GoRoute(path: '/more', builder: (_, s) => const MoreHubPage()),
+      GoRoute(
+        path: '/scheduled',
+        builder: (_, s) => const ScheduledTasksPage(),
+      ),
+      GoRoute(path: '/ops', builder: (_, s) => const OpsOverviewPage()),
+      GoRoute(
+        path: '/capabilities',
+        builder: (_, s) => const CapabilitiesPage(),
+      ),
+      GoRoute(
+        path: '/sandbox',
+        builder: (_, s) => const SandboxWorkbenchPage(),
+      ),
     ],
     errorBuilder: (c, s) => Scaffold(
       appBar: AppBar(title: const Text('页面未找到')),
@@ -174,6 +249,8 @@ class _MiaobanAppState extends State<MiaobanApp> with WidgetsBindingObserver {
     widget.controller.addListener(_handleControllerChange);
     WidgetsBinding.instance.addObserver(this);
     unawaited(_syncDesktopChat());
+    unawaited(_importPendingQuickRecordings());
+    unawaited(_checkSharedVideoIntent());
     _aiReconnectTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (widget.controller.isAuthenticated &&
           widget.controller.backendToken.isNotEmpty &&
@@ -186,6 +263,8 @@ class _MiaobanAppState extends State<MiaobanApp> with WidgetsBindingObserver {
 
   void _handleControllerChange() {
     unawaited(_syncDesktopChat());
+    unawaited(_importPendingQuickRecordings());
+    unawaited(_checkSharedVideoIntent());
     final next = widget.controller.themeMode;
     if (next != _themeMode && mounted) {
       setState(() => _themeMode = next);
@@ -194,6 +273,10 @@ class _MiaobanAppState extends State<MiaobanApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_importPendingQuickRecordings());
+      unawaited(_checkSharedVideoIntent());
+    }
     if (state == AppLifecycleState.resumed &&
         widget.controller.isAuthenticated &&
         !widget.controller.backendReachable) {
@@ -285,7 +368,7 @@ class AppShell extends StatelessWidget {
       ),
       actions: [
         IconButton(
-          tooltip: '设备管理',
+          tooltip: '设置',
           onPressed: () => context.push('/device'),
           icon: const Icon(Icons.tune_rounded),
         ),

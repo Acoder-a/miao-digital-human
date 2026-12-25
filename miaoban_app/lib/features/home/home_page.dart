@@ -43,18 +43,27 @@ class HomePage extends StatelessWidget {
         const SizedBox(height: 8),
         const Text('陪你记录每一个值得记住的瞬间。'),
         const SizedBox(height: 16),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: FilledButton.icon(
-            onPressed: () => context.push('/chat'),
-            icon: const Icon(Icons.chat_bubble_outline_rounded),
-            label: const Text('和喵伴对话'),
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: () => context.push('/chat'),
+                icon: const Icon(Icons.chat_bubble_outline_rounded),
+                label: const Text('和喵伴对话'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            FilledButton.tonalIcon(
+              onPressed: () => context.push('/videos'),
+              icon: const Icon(Icons.ondemand_video_outlined),
+              label: const Text('视频与画像'),
+            ),
+          ],
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 20),
         Card(
           child: Padding(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(22),
             child: Column(
               children: [
                 ListenableBuilder(
@@ -65,10 +74,10 @@ class HomePage extends StatelessWidget {
                         onTap: () => context.go('/characters'),
                         child: ExpressionView(
                           expression: app.expressions.current,
-                          size: 188,
+                          size: 168,
                         ),
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 14),
                       Text(
                         app.expressions.state == 'idle'
                             ? '今天，也一起出发吧'
@@ -78,27 +87,10 @@ class HomePage extends StatelessWidget {
                     ],
                   ),
                 ),
-                const SizedBox(height: 14),
-                ActionChip(
-                  avatar: Icon(
-                    app.mode == DeviceMode.phone
-                        ? Icons.smartphone
-                        : Icons.link_off,
-                    size: 16,
-                  ),
-                  label: Text(
-                    app.mode == DeviceMode.phone ? '手机模拟设备 · 就绪' : '真实项链 · 待接入',
-                  ),
-                  onPressed: () => context.push('/device'),
-                ),
               ],
             ),
           ),
         ),
-        const SizedBox(height: 12),
-        const _AgentStatusCard(),
-        const SizedBox(height: 12),
-        const _TravelEntranceCard(),
         const SizedBox(height: 12),
         Row(
           children: [
@@ -111,19 +103,28 @@ class HomePage extends StatelessWidget {
             const SizedBox(width: 10),
             _quick(
               context,
-              Icons.videocam_outlined,
-              '录像',
-              () => context.push('/camera?mode=video'),
-            ),
-            const SizedBox(width: 10),
-            _quick(
-              context,
               Icons.mic_none,
               '录音',
               () => context.go('/assistant?record=1'),
             ),
+            const SizedBox(width: 10),
+            _quick(
+              context,
+              Icons.travel_explore_outlined,
+              '旅行',
+              () => context.push('/travel'),
+            ),
+            const SizedBox(width: 10),
+            _quick(
+              context,
+              Icons.grid_view_rounded,
+              '漫画',
+              () => context.push('/comic'),
+            ),
           ],
         ),
+        const SizedBox(height: 12),
+        const _AgentStatusCard(),
         SectionTitle(
           '今天的小事',
           action: '全部待办',
@@ -165,15 +166,6 @@ class HomePage extends StatelessWidget {
             icon: Icons.photo_camera_back_outlined,
           ),
         ...app.entries.take(3).map(MediaTile.new),
-        Card(
-          child: ListTile(
-            leading: const Icon(Icons.grid_view_rounded),
-            title: const Text('把碎片，拼成一页故事'),
-            subtitle: const Text('本地拼图 · Qwen-Image-3.0 动漫化'),
-            trailing: const Icon(Icons.arrow_forward),
-            onTap: () => context.push('/comic'),
-          ),
-        ),
       ],
     );
   }

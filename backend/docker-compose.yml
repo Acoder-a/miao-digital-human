@@ -1,20 +1,33 @@
-# 喵伴主后端（云端 CPU 版）编排文件
-# 用法（在 backend/ 目录）： docker compose up -d --build
-# 前置：复制 .env.cloud.example 为 .env 并填好必填项（见 deploy/cloud-backend/README.md）
+# 喵伴主后端 Docker Compose 编排文件
+# 常用命令（在 E:\毕设设计\backend 目录执行）：
+#   构建并后台启动：docker compose up -d --build
+#   查看实时日志：  docker compose logs -f miaoban
+#   查看容器状态：  docker compose ps
+#   停止并清理容器：docker compose down
 services:
   miaoban:
-    build: .
-    image: miaoban-backend:1.0
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: miaoban-backend:2.0
     container_name: miaoban-backend
     restart: unless-stopped
-    # 从宿主 backend/.env 注入环境变量（run_server.py 也会读该文件）
+    # 从宿主机 backend/.env 注入环境变量（密钥不打进镜像）
     env_file:
       - .env
     ports:
       - "8000:8000"
-    # 持久化陪伴人物数据；首次启动会自动建目录
+      - "18888:18888/udp"
+    # 数据卷挂载：SQLite 记忆库、LangGraph Checkpoint、旅行缓存与媒体文件持久化在宿主机
     volumes:
       - ./storage:/app/storage
+    # 限制单容器日志体积，防止长期运行撑爆磁盘
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    # 容器健康检查：每 30 秒探活 /api/v1/health
     healthcheck:
       test:
         - "CMD"

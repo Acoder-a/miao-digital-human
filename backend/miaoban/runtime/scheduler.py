@@ -65,7 +65,25 @@ class TaskScheduler:
             raise KeyError(job_id)
         return job
 
+    def _check_usage_policy(self):
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        with self.store._db() as db:
+            exists = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_policy'"
+            ).fetchone()
+            if not exists:
+                return
+            row = db.execute("SELECT daily_job_limit FROM usage_policy WHERE id=1").fetchone()
+            if not row:
+                return
+            count_row = db.execute(
+                "SELECT COUNT(*) AS cnt FROM jobs WHERE updated_at LIKE ?", (f"{today}%",)
+            ).fetchone()
+            if count_row and count_row["cnt"] >= row["daily_job_limit"]:
+                raise BudgetExceeded("今日任务数已达配额上限，可在「用量与审计」调整")
+
     def submit(self, kind: str, plan: Plan, *, provider="native", fallback_reason=None, route=None) -> Job:
+        self._check_usage_policy()
         self.budget.check_plan(plan.steps)
         validate_plan(plan)
         job = Job(kind=kind, steps=plan.steps)
@@ -364,7 +382,7 @@ class TaskScheduler:
             self.journal.event(job.id, "run_completed", state=job.state, progress=job.progress)
         return job
 
-    def resume(self, job_id, *, approved=None, overrides=None):
+    def resume(self, job_id, *, approved=None, overrides=None, answer=None):
         job = self.require_job(job_id)
         if job_id in self.running or job.state not in {JobState.failed, JobState.waiting_confirmation}:
             raise ValueError("任务不在可恢复状态")
@@ -377,7 +395,11 @@ class TaskScheduler:
         if overrides:
             self.apply_overrides(job_id, overrides)
             job = self.require_job(job_id)
-        approval = {"approved": approved} if waiting else None
+        approval = (
+            {"approved": approved, **({"answer": answer} if answer is not None else {})}
+            if waiting
+            else None
+        )
         self.running[job_id] = asyncio.create_task(self._run(job_id, approval=approval, resume=True))
         return job
 

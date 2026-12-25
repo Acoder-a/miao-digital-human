@@ -48,6 +48,8 @@ class LLMClient:
     async def request(self, model: str, messages: list[dict], **params) -> dict:
         if not self.settings.api_key:
             raise ModelError("模型 API Key 未在后端环境配置")
+        if model == self.settings.flash and "enable_thinking" not in params:
+            params["enable_thinking"] = False
         payload = {"model": model, "messages": messages, "stream": False, **params}
         started = time.monotonic()
         attempts = 1 if managed_call() else 3

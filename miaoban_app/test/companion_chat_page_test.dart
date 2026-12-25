@@ -106,13 +106,15 @@ void main() {
       }
 
       await tester.runAsync(() => tester.pumpWidget(page()));
-      await waitFor(find.text('今天想聊些什么？'));
+      await waitFor(find.textContaining('在想些什么？'));
       await send('你好，喵伴');
       final firstSession = app.backend.lastSession;
       expect(firstSession, isNotEmpty);
       expect(app.backend.lastHistory, isEmpty);
 
-      await tester.tap(find.text('召唤喵伴'));
+      await tester.tap(find.byTooltip('对话历史'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('召唤大肥鱼'));
       await tester.pumpAndSettle();
       expect(find.byType(CompanionRobotPanel), findsOneWidget);
       expect(find.text('回复：你好，喵伴'), findsOneWidget);

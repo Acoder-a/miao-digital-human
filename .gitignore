@@ -119,6 +119,7 @@
 
 # Bundled city illustrations used by the travel map renderer
 !/backend/assets/travel_scenes/*.png
+!/miaoban_app/assets/travel_maps/*.jpg
 
 # Local aggregate source export may include private workstation data.
 /repomix-output.txt

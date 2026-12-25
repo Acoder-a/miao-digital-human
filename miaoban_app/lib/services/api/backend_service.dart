@@ -67,6 +67,28 @@ class BackendService {
   Future<Map<String, dynamic>> health() async =>
       _map(await client.get('/api/v1/health'));
 
+  Future<Map<String, dynamic>> personaProfile() async =>
+      _map(await client.get('/api/v1/persona/profile'));
+
+  Future<Map<String, dynamic>> deletePersonaFact(int factId) async =>
+      _map(await client.delete('/api/v1/persona/facts/$factId'));
+
+  Future<Map<String, dynamic>> createVideoDigest({
+    required String rawText,
+    String notes = '',
+  }) async => _map(
+    await client.post(
+      '/api/v1/videos/digest',
+      data: {'raw_text': rawText, 'notes': notes},
+    ),
+  );
+
+  Future<Map<String, dynamic>> listVideoDigests() async =>
+      _map(await client.get('/api/v1/videos/digests'));
+
+  Future<Map<String, dynamic>> deleteVideoDigest(String digestId) async =>
+      _map(await client.delete('/api/v1/videos/digests/$digestId'));
+
   /// Harness 能力只由后端公布；手机端不保存第三方模型服务密钥。
   Future<Map<String, dynamic>> harnessCapabilities() async =>
       _map(await client.get('/api/v1/harness/capabilities'));
@@ -536,6 +558,96 @@ class BackendService {
 
   Future<Map<String, dynamic>> usage() async =>
       _map(await client.get('/api/v1/usage'));
+
+  Future<Map<String, dynamic>> opsSummary() async =>
+      _map(await client.get('/api/v1/ops/summary'));
+
+  Future<Map<String, dynamic>> opsTraces() async =>
+      _map(await client.get('/api/v1/ops/traces'));
+
+  Future<Map<String, dynamic>> sandboxStatus() async =>
+      _map(await client.get('/api/v1/sandbox/status'));
+
+  Future<Map<String, dynamic>> runSandboxTask(String instruction) async => _map(
+    await client.post(
+      '/api/v1/sandbox/run',
+      data: {'instruction': instruction},
+    ),
+  );
+
+  Future<Map<String, dynamic>> answerJobQuestion(
+    String jobId,
+    String answer,
+  ) async => _map(
+    await client.post(
+      '/api/v1/agent/jobs/${Uri.encodeComponent(jobId)}/answer',
+      data: {'approved': true, 'answer': answer},
+    ),
+  );
+
+  Future<Map<String, dynamic>> updateUsagePolicy({
+    required int dailyTokenLimit,
+    required int dailyJobLimit,
+    required double dailyCnyLimit,
+  }) async => _map(
+    await client.put(
+      '/api/v1/ops/usage-policy',
+      data: {
+        'daily_token_limit': dailyTokenLimit,
+        'daily_job_limit': dailyJobLimit,
+        'daily_cny_limit': dailyCnyLimit,
+      },
+    ),
+  );
+
+  Future<Map<String, dynamic>> setSkillEnabled(
+    String skillId,
+    bool enabled,
+  ) async => _map(
+    await client.patch(
+      '/api/v1/harness/skills/${Uri.encodeComponent(skillId)}',
+      data: {'enabled': enabled},
+    ),
+  );
+
+  Future<List<Map<String, dynamic>>> scheduledTasks() async {
+    final data = _map(await client.get('/api/v1/scheduled-tasks'));
+    final items = (data['items'] as List?) ?? const [];
+    return items.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  Future<Map<String, dynamic>> createScheduledTask(
+    Map<String, dynamic> payload,
+  ) async => _map(await client.post('/api/v1/scheduled-tasks', data: payload));
+
+  Future<Map<String, dynamic>> updateScheduledTask(
+    String id,
+    Map<String, dynamic> patch,
+  ) async => _map(
+    await client.patch(
+      '/api/v1/scheduled-tasks/${Uri.encodeComponent(id)}',
+      data: patch,
+    ),
+  );
+
+  Future<void> deleteScheduledTask(String id) async =>
+      client.delete('/api/v1/scheduled-tasks/${Uri.encodeComponent(id)}');
+
+  Future<Map<String, dynamic>> runScheduledTaskNow(String id) async => _map(
+    await client.post(
+      '/api/v1/scheduled-tasks/${Uri.encodeComponent(id)}/run-now',
+    ),
+  );
+
+  Future<List<Map<String, dynamic>>> scheduledTaskExecutions(String id) async {
+    final data = _map(
+      await client.get(
+        '/api/v1/scheduled-tasks/${Uri.encodeComponent(id)}/executions',
+      ),
+    );
+    final items = (data['items'] as List?) ?? const [];
+    return items.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
 
   Future<void> clearPrivateData() async => client.delete(
     '/api/v1/data',

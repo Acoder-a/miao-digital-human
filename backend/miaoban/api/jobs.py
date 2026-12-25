@@ -60,6 +60,23 @@ def register_jobs(app, authorized, harness, planner, runtime_context, scheduler,
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
 
+    @app.post("/api/v1/agent/jobs/{job_id}/answer", dependencies=[Depends(authorized)])
+    async def answer_question(job_id: str, body: dict):
+        """响应 AskUserQuestion 中途提问中断，携带用户选择恢复 LangGraph Checkpoint。"""
+        answer = str(body.get("answer") or "").strip()
+        approved = body.get("approved", True)
+        try:
+            return scheduler.resume(
+                job_id,
+                approved=bool(approved),
+                overrides=None,
+                answer=answer or None,
+            )
+        except KeyError:
+            raise HTTPException(404, "任务不存在") from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+
     @app.get("/api/v1/agent/jobs/{job_id}/events", dependencies=[Depends(authorized)])
     async def job_events(job_id: str, request: Request,
                          after: int = 0, last_event_id: str | None = Header(default=None)):

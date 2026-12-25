@@ -231,8 +231,12 @@ class AppController extends ChangeNotifier {
         (backendUser.isEmpty || backendUser == username)) {
       return backendToken;
     }
-    // 其他旧令牌只对签发它的服务地址有效。
-    if (url == prefs.getString('backend_url') &&
+    // 其他旧令牌只对签发它的服务地址有效；但同一台本机电脑通过局域网 Wi-Fi、
+    // Tailscale 或 USB (127.0.0.1) 访问时共享同一个本地后端实例，可复用令牌并由服务端 authMe 校验。
+    final savedUrl = prefs.getString('backend_url') ?? '';
+    if ((url == savedUrl ||
+            (isPrivateBackendUrl(url) &&
+                (savedUrl.isEmpty || isPrivateBackendUrl(savedUrl)))) &&
         backendPhone == username &&
         (backendUser.isEmpty || backendUser == username)) {
       return backendToken;
@@ -247,19 +251,17 @@ class AppController extends ChangeNotifier {
       if (value.isNotEmpty && !routes.contains(value)) routes.add(value);
     }
 
-    // 用户选定的服务地址优先；个人本机版直接连接局域网电脑。
-    if (Uri.tryParse(kHostedBackendUrl)?.scheme == 'https' ||
-        isPrivateBackendUrl(kHostedBackendUrl)) {
-      add(kHostedBackendUrl);
-    }
+    // 优先连接同局域网已保存地址、Windows 移动热点默认地址、内置局域网地址与 USB，最后再回退公网。
     final saved = prefs.getString('backend_url');
     if (saved == kHostedBackendUrl || isPrivateBackendUrl(saved ?? '')) {
       add(saved);
     }
     add(kDefaultBackendUrl);
+    add('http://192.168.137.1:8000');
     if (kAllowUsbBackend) add(kUsbBackendUrl);
-    if (isPrivateBackendUrl(kLocalFallbackBackendUrl)) {
-      add(kLocalFallbackBackendUrl);
+    if (Uri.tryParse(kHostedBackendUrl)?.scheme == 'https' ||
+        isPrivateBackendUrl(kHostedBackendUrl)) {
+      add(kHostedBackendUrl);
     }
     return routes;
   }
@@ -291,13 +293,16 @@ class AppController extends ChangeNotifier {
     }
 
     final attempted = <String>{};
+    // 先做一次毫秒级局域网 UDP 自动发现，换 Wi-Fi / 热点时无需等旧 IP 超时就能直连新地址。
+    final quickDiscovered = await _discoverPrivateBackend(attempted);
+    if (quickDiscovered != null) {
+      attempted.add(quickDiscovered);
+      if (await trySession(quickDiscovered)) return;
+    }
     for (final url in routes) {
+      if (attempted.contains(url)) continue;
       attempted.add(url);
       if (await trySession(url)) return;
-    }
-    final discovered = await _discoverPrivateBackend(attempted);
-    if (discovered != null) {
-      if (await trySession(discovered)) return;
     }
     backendReachable = false;
     backendLoginRequired =
@@ -779,7 +784,12 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> deleteMedia(MediaEntry entry) async {
-    await media.delete(entry);
+    // 音频记录仅从 App 档案库移除，保留本机音频文件不删除。
+    if (entry.kind == MediaKind.audio) {
+      if (entry.id != null) await db.deleteMedia(entry.id!);
+    } else {
+      await media.delete(entry);
+    }
     await refresh();
   }
 }

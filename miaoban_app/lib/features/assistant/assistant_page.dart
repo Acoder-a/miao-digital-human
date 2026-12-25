@@ -453,24 +453,63 @@ class _AssistantPageState extends State<AssistantPage>
         if (recordings.isEmpty)
           const EmptyState(
             title: '还没有音频档案',
-            subtitle: '可以直接录音，也可以添加已有音频或录像。',
+            subtitle: '可以直接录音，也可以添加已有音频。',
             icon: Icons.mic_none,
           ),
         ...recordings.map(
-          (e) => Column(
-            children: [
-              IgnorePointer(ignoring: recording, child: MediaTile(e)),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  onPressed: recording || sending || importing || busy
-                      ? null
-                      : () => processRecording(e),
-                  icon: const Icon(Icons.cloud_upload_outlined),
-                  label: const Text('上传并整理'),
+          (e) => Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: Theme.of(
+                      context,
+                    ).colorScheme.primaryContainer,
+                    child: Icon(
+                      Icons.graphic_eq_rounded,
+                      color: Theme.of(context).colorScheme.onPrimaryContainer,
+                    ),
+                  ),
+                  title: Text(
+                    e.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    '${durationLabel(e.durationMs)} · ${sizeLabel(e.bytes)}',
+                  ),
+                  onTap: recording ? null : () => context.push('/media/${e.id}'),
+                  trailing: IconButton(
+                    tooltip: '直接删除记录',
+                    onPressed: recording || sending || importing || busy
+                        ? null
+                        : () => guarded(
+                            context,
+                            () => AppScope.of(context).deleteMedia(e),
+                          ),
+                    icon: Icon(
+                      Icons.delete_outline_rounded,
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
                 ),
-              ),
-            ],
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton.icon(
+                        onPressed: recording || sending || importing || busy
+                            ? null
+                            : () => processRecording(e),
+                        icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+                        label: const Text('上传并整理'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
         const SectionTitle('从文字提取待办'),

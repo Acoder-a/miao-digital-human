@@ -36,7 +36,7 @@ class DesktopPetService : Service() {
                 service.clearSuggestion()
                 if (session == null) { service.stopWatching(); service.stopWake() }
                 service.chatSend?.isEnabled = true
-                service.lastCaption = if (session == null) "请先回 App 登录并连接 AI" else "你好呀，我是喵伴，今天想聊些什么？"
+                service.lastCaption = if (session == null) "请先回 App 登录并连接 AI" else service.welcomeGreeting()
                 service.chatText?.text = service.lastCaption
                 service.chatState("listening", "smile")
             } }
@@ -84,7 +84,9 @@ class DesktopPetService : Service() {
     private var voiceFile: File? = null
     private var audioFocus: AudioFocusRequest? = null
     private var destroyed = false
-    private var lastCaption = "你好呀，我是喵伴。今天想聊些什么？"
+    private var lastCaption = "你好呀，我是大肥鱼，今天想聊些什么？"
+    private fun petName(): String = if (currentCharacter == "miaoban") "喵伴" else "大肥鱼"
+    private fun welcomeGreeting(): String = "你好呀，我是${petName()}，今天想聊些什么？"
     private var screenCapture: PetScreenCapture? = null
     private var watchEnabled = false
     private var wakeVoice: DesktopWakeVoice? = null
@@ -114,7 +116,17 @@ class DesktopPetService : Service() {
     private var startX = 0; private var startY = 0
     private var moved = false; private var stroking = false
     private var downAt = 0L
-    private val lift = Runnable { if (!stroking) action("held", 60000) }
+    private var lastTapAt = 0L
+    private var scaling = false
+    private var pinchStartDist = 0f
+    private var scaleStartDp = 160f
+    private var currentCharacter = ""
+    private val lift = Runnable { if (!stroking && !scaling) action("held", 60000) }
+    private val longPressMenu = Runnable {
+        if (!moved && !scaling && !destroyed) {
+            root?.let { showMinimalMenu(it) }
+        }
+    }
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
@@ -142,8 +154,8 @@ class DesktopPetService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop = PendingIntent.getService(this, 1, Intent(this, DesktopPetService::class.java).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this, "desktop_pet")
-            .setSmallIcon(android.R.drawable.ic_menu_myplaces).setContentTitle("喵伴桌宠正在陪伴你")
-            .setContentText("陪看${if (watchEnabled) "已开启" else "关闭"} · 唤醒${if (wakeReady) "监听中" else if (wakeEnabled) "加载中" else "关闭"} · 点击桌宠 ⋮ 调整")
+            .setSmallIcon(android.R.drawable.ic_menu_myplaces).setContentTitle("${petName()}桌宠正在陪伴你")
+            .setContentText("陪看${if (watchEnabled) "已开启" else "关闭"} · 语音${if (wakeReady) "监听中" else if (wakeEnabled) "加载中" else "关闭"} · 长按桌宠切换")
             .setContentIntent(open).setOngoing(true).addAction(Notification.Action.Builder(null, "关闭桌宠", stop).build()).build()
         var types = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         if (watchEnabled) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
@@ -201,9 +213,12 @@ class DesktopPetService : Service() {
     private fun createOverlay() {
         wm = getSystemService(WindowManager::class.java)
         val savedSize = prefs.getInt("size", 200).let { if (it in listOf(160, 200, 240)) it else 160 }
-        params = WindowManager.LayoutParams(dp(savedSize), dp(savedSize * 4 / 3),
+        params = WindowManager.LayoutParams(dp(savedSize), dp(savedSize),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or Gravity.LEFT
             x = prefs.getInt("x", 16); y = prefs.getInt("y", dp(260))
@@ -214,6 +229,7 @@ class DesktopPetService : Service() {
         view.setBackgroundColor(Color.TRANSPARENT)
         view.settings.apply {
             javaScriptEnabled = true; domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
             allowFileAccess = false; allowContentAccess = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
@@ -226,9 +242,15 @@ class DesktopPetService : Service() {
                 return try {
                     val mime = when (path.substringAfterLast('.')) {
                         "html" -> "text/html"; "js" -> "application/javascript"; "webp" -> "image/webp"
+                        "webm" -> "video/webm"
                         "png" -> "image/png"; "css" -> "text/css"; else -> "application/octet-stream"
                     }
-                    WebResourceResponse(mime, "UTF-8", assets.open("flutter_assets/assets/verdure_studio/$path"))
+                    val assetPath = if (path.startsWith("whale_pet/")) {
+                        "flutter_assets/assets/$path"
+                    } else {
+                        "flutter_assets/assets/verdure_studio/$path"
+                    }
+                    WebResourceResponse(mime, "UTF-8", assets.open(assetPath))
                 } catch (_: Exception) { missing() }
             }
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -240,37 +262,68 @@ class DesktopPetService : Service() {
             }
         }
         // Only bundled trusted assets are loaded. No camera, microphone or network access is granted.
-        view.setOnTouchListener { _, event -> touch(event); true }
+        view.setOnTouchListener { _, event ->
+            touch(event)
+            true
+        }
         container.addView(view, FrameLayout.LayoutParams(-1, -1))
-        val menu = TextView(this).apply {
-            text = "⋮"; textSize = 24f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-            setBackgroundColor(0x66304455); contentDescription = "桌宠菜单"
-            setOnClickListener { showMenu(this) }
-        }
-        container.addView(menu, FrameLayout.LayoutParams(dp(32), dp(36), Gravity.TOP or Gravity.RIGHT))
-        val talk = TextView(this).apply {
-            text = "聊"; textSize = 16f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-            setBackgroundColor(0x88304455.toInt()); contentDescription = "和喵伴聊天"
-            setOnClickListener { if (chatWindow == null) showChatPanel() else closeChatPanel() }
-        }
-        container.addView(talk, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.BOTTOM or Gravity.RIGHT))
         root = container
         clampPosition(); wm.addView(container, params)
         val filter = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON) }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenReceiver, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(screenReceiver, filter)
-        view.loadUrl(ORIGIN + "call.html?desktop=1&nativeClock=1")
+        val cfg = try { JSONObject(prefs.getString("config", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+        val character = cfg.optString("character", "dafeiyu")
+        currentCharacter = character
+        chat.setCharacter(character)
+        lastCaption = welcomeGreeting()
+        updateForeground()
+        val requestedSize = cfg.optInt("size", 160).coerceIn(96, 280)
+        params.width = dp(requestedSize)
+        params.height = dp(requestedSize)
+        clampPosition()
+        try { wm.updateViewLayout(container, params) } catch (_: Exception) {}
+        view.loadUrl(if (character == "dafeiyu") ORIGIN + "whale_pet/whale.html" else ORIGIN + "call.html?desktop=1&nativeClock=1")
     }
     private fun missing() = WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(byteArrayOf()))
     private fun applyConfig() {
+        val configObj = try { JSONObject(prefs.getString("config", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+        val character = configObj.optString("character", "dafeiyu")
+        val requestedSize = configObj.optInt("size", 160).coerceIn(96, 280)
+        val nextPx = dp(requestedSize)
+        if (root != null && (params.width != nextPx || params.height != nextPx)) {
+            params.width = nextPx
+            params.height = nextPx
+            clampPosition()
+            root?.let { runCatching { wm.updateViewLayout(it, params) } }
+        }
+        if (character != currentCharacter) {
+            currentCharacter = character
+            chat.setCharacter(character)
+            lastCaption = welcomeGreeting()
+            chatText?.text = lastCaption
+            updateForeground()
+            if (chatWindow != null) {
+                closeChatPanel()
+                showChatPanel()
+            }
+            ready = false
+            web?.loadUrl(if (character == "dafeiyu") ORIGIN + "whale_pet/whale.html" else ORIGIN + "call.html?desktop=1&nativeClock=1")
+            return
+        }
         if (ready) {
-            val config = try { JSONObject(prefs.getString("config", "{}") ?: "{}").toString() } catch (_: Exception) { "{}" }
+            val config = configObj.toString()
             web?.evaluateJavascript("window.verdureCall?.configure($config)", null)
             web?.evaluateJavascript("window.verdureCall?.setAutoMotion(${prefs.getBoolean("autoMotion", true)})", null)
         }
     }
     private fun action(name: String, duration: Int = 2200) {
         web?.evaluateJavascript("window.verdureCall?.interact(${JSONObject.quote(name)},$duration)", null)
+        if (name == "held") {
+            web?.evaluateJavascript("window.whalePet?.setDragging(true)", null)
+        } else {
+            web?.evaluateJavascript("window.whalePet?.setDragging(false); window.whalePet?.interact();", null)
+        }
     }
     private fun clampPosition() {
         val width: Int; val height: Int; var top = dp(26); var bottom = dp(28)
@@ -282,24 +335,109 @@ class DesktopPetService : Service() {
         } else {
             width = resources.displayMetrics.widthPixels; height = resources.displayMetrics.heightPixels
         }
-        params.x = params.x.coerceIn(0, max(0, width - params.width))
-        params.y = params.y.coerceIn(top, max(top, height - bottom - params.height))
+        val bleedX = params.width / 5
+        val bleedY = params.height / 5
+        params.x = params.x.coerceIn(-bleedX, max(-bleedX, width - params.width + bleedX))
+        params.y = params.y.coerceIn(top - bleedY, max(top - bleedY, height - bottom - params.height + bleedY))
+    }
+    private fun resizeByDelta(deltaDp: Int) {
+        val currentDp = (params.width / resources.displayMetrics.density).roundToInt()
+        val nextDp = (currentDp + deltaDp).coerceIn(96, 280)
+        val nextPx = dp(nextDp)
+        val cx = params.x + params.width / 2
+        val cy = params.y + params.height / 2
+        params.width = nextPx
+        params.height = nextPx
+        params.x = cx - nextPx / 2
+        params.y = cy - nextPx / 2
+        clampPosition()
+        root?.let { runCatching { wm.updateViewLayout(it, params) } }
+        val cfg = try { JSONObject(prefs.getString("config", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+        cfg.put("size", nextDp)
+        prefs.edit().putString("config", cfg.toString()).putInt("x", params.x).putInt("y", params.y).apply()
+    }
+    private fun showMinimalMenu(anchor: View) {
+        val cfg = try { JSONObject(prefs.getString("config", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+        val isWhale = cfg.optString("character", "dafeiyu") == "dafeiyu"
+        val popup = PopupMenu(ContextThemeWrapper(this, android.R.style.Theme_Material_Light), anchor)
+        popup.menu.add(0, 1, 0, if (isWhale) "切换为 3D 喵伴" else "切换为大肥鱼（Q 版）")
+        popup.menu.add(0, 2, 1, if (watchEnabled) "关闭屏幕陪看" else "开启屏幕陪看")
+        popup.menu.add(0, 3, 2, if (wakeEnabled) "关闭语音对话" else "开启语音对话")
+        popup.menu.add(0, 4, 3, "放大一点")
+        popup.menu.add(0, 5, 4, "缩小一点")
+        popup.menu.add(0, 6, 5, "关闭桌宠")
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> {
+                    val next = if (isWhale) "miaoban" else "dafeiyu"
+                    cfg.put("character", next)
+                    prefs.edit().putString("config", cfg.toString()).apply()
+                    applyConfig()
+                    true
+                }
+                2 -> { if (watchEnabled) { stopWatching(); status("已关闭屏幕陪看") } else requestFeature("watch"); true }
+                3 -> { if (wakeEnabled) { stopWake(); status("已关闭语音对话") } else requestFeature("voice"); true }
+                4 -> { resizeByDelta(36); true }
+                5 -> { resizeByDelta(-36); true }
+                6 -> { stopSelf(); true }
+                else -> false
+            }
+        }
+        popup.show()
+    }
+    private fun pointerDist(e: MotionEvent): Float {
+        if (e.pointerCount < 2) return 0f
+        val dx = e.getX(0) - e.getX(1)
+        val dy = e.getY(0) - e.getY(1)
+        return hypot(dx, dy)
     }
     private fun touch(e: MotionEvent) {
         when(e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                scaling = false
                 downX = e.rawX; downY = e.rawY; lastX = downX; lastY = downY
                 startX = params.x; startY = params.y; moved = false; stroking = false
                 downAt = SystemClock.uptimeMillis(); lastAt = downAt
                 handler.postDelayed(lift, 260)
+                handler.postDelayed(longPressMenu, 650)
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (e.pointerCount >= 2) {
+                    val dist = pointerDist(e)
+                    if (dist > dp(12)) {
+                        scaling = true
+                        moved = true
+                        pinchStartDist = dist
+                        scaleStartDp = params.width / resources.displayMetrics.density
+                        handler.removeCallbacks(lift)
+                        handler.removeCallbacks(longPressMenu)
+                    }
+                }
             }
             MotionEvent.ACTION_MOVE -> {
+                if (scaling && e.pointerCount >= 2 && pinchStartDist > 1f) {
+                    val dist = pointerDist(e)
+                    if (dist > dp(10)) {
+                        val factor = dist / pinchStartDist
+                        val nextDp = (scaleStartDp * factor).coerceIn(96f, 280f)
+                        val nextPx = dp(nextDp.roundToInt())
+                        val cx = params.x + params.width / 2
+                        val cy = params.y + params.height / 2
+                        params.width = nextPx
+                        params.height = nextPx
+                        params.x = cx - nextPx / 2
+                        params.y = cy - nextPx / 2
+                        clampPosition()
+                        root?.let { runCatching { wm.updateViewLayout(it, params) } }
+                    }
+                    return
+                }
+                if (scaling) return
                 val dx = e.rawX - downX; val dy = e.rawY - downY
                 val now = SystemClock.uptimeMillis()
-                if (hypot(dx, dy) > dp(9)) moved = true
-                // Small horizontal rubbing over the head is petting, not carrying.
-                if (!moved && e.y < params.height * .64f && abs(e.rawX - lastX) > dp(1)) {
-                    stroking = true; handler.removeCallbacks(lift); action("petted")
+                if (hypot(dx, dy) > dp(9)) {
+                    moved = true
+                    handler.removeCallbacks(longPressMenu)
                 }
                 if (moved) {
                     stroking = false; handler.removeCallbacks(lift)
@@ -310,12 +448,34 @@ class DesktopPetService : Service() {
                 }
                 lastX = e.rawX; lastY = e.rawY; lastAt = now
             }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (scaling && e.pointerCount <= 2) {
+                    val finalDp = (params.width / resources.displayMetrics.density).roundToInt().coerceIn(96, 280)
+                    val cfg = try { JSONObject(prefs.getString("config", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+                    cfg.put("size", finalDp)
+                    prefs.edit().putString("config", cfg.toString()).putInt("x", params.x).putInt("y", params.y).apply()
+                }
+            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(lift)
+                handler.removeCallbacks(longPressMenu)
+                if (scaling) {
+                    scaling = false
+                    return
+                }
+                val heldMs = SystemClock.uptimeMillis() - downAt
                 if (e.actionMasked == MotionEvent.ACTION_CANCEL) action("recover")
-                else if (moved && e.rawY - downY > dp(70)) action("lying", 60000)
-                else if (moved || SystemClock.uptimeMillis() - downAt > 600) action("recover")
-                else action(if (e.y < params.height * .68f) "petted" else "nod")
+                else if (moved) action("recover")
+                else if (heldMs < 620) {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastTapAt < 320) {
+                        lastTapAt = 0L
+                        if (chatWindow == null) showChatPanel() else closeChatPanel()
+                    } else {
+                        lastTapAt = now
+                        action("nod")
+                    }
+                }
                 prefs.edit().putInt("x", params.x).putInt("y", params.y).apply()
             }
         }
@@ -350,7 +510,7 @@ class DesktopPetService : Service() {
         wakeButton?.text = if (wakeEnabled) "关闭唤醒" else "开启唤醒"
     }
     private fun sendWithCurrentScreen(text: String): Boolean {
-        if (chat.busy || capturing) { status("喵伴正在处理，请稍等"); return false }
+        if (chat.busy || capturing) { status("${petName()}正在处理，请稍等"); return false }
         val capture = screenCapture
         if (!watchEnabled || capture == null) {
             if (Regex("屏幕|我.*在看|看到我").containsMatchIn(text)) {
@@ -388,13 +548,13 @@ class DesktopPetService : Service() {
         return true
     }
     private fun sendDesktopMessage(text: String, screen: ByteArray? = null, proactive: Boolean = false): Boolean {
-        if (chat.busy) { if (!proactive) status("喵伴正在回答，请稍等"); return false }
+        if (chat.busy) { if (!proactive) status("${petName()}正在回答，请稍等"); return false }
         stopVoice()
         if (!chat.send(text, screen)) return false
         clearSuggestion()
         proactiveRequest = proactive
         lastCaption = (lastCaption + if (proactive) "\n\n【陪看当前内容】" else "\n\n你：$text").takeLast(12000)
-        chatText?.text = lastCaption + "\n\n喵伴正在思考…"; chatSend?.isEnabled = false
+        chatText?.text = lastCaption + "\n\n${petName()}正在思考…"; chatSend?.isEnabled = false
         wakeVoice?.pause(true); chatState("thinking", "thinking")
         return true
     }
@@ -488,7 +648,7 @@ class DesktopPetService : Service() {
             background = android.graphics.drawable.GradientDrawable().apply { setColor(0xF51C3042.toInt()); cornerRadius = dp(16).toFloat() }
         }
         val title = LinearLayout(this)
-        title.addView(TextView(this).apply { text = "喵伴 · 桌面聊天"; setTextColor(Color.WHITE); textSize = 16f }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        title.addView(TextView(this).apply { text = "${petName()} · 桌面聊天"; setTextColor(Color.WHITE); textSize = 16f }, LinearLayout.LayoutParams(0, dp(40), 1f))
         title.addView(Button(this).apply { text = "收起"; setOnClickListener { closeChatPanel() } })
         panel.addView(title)
         perceptionStatus = TextView(this).apply { textSize = 12f; setTextColor(0xFF9DE5D9.toInt()); setPadding(dp(4), 0, dp(4), dp(4)) }
@@ -523,7 +683,7 @@ class DesktopPetService : Service() {
         panel.addView(scroll, LinearLayout.LayoutParams(-1, dp(135)))
         chatText = transcript
         val input = EditText(this).apply {
-            hint = "和喵伴说说话…"; setTextColor(Color.WHITE); setHintTextColor(0xFF9DB0BD.toInt())
+            hint = "和${petName()}说说话…"; setTextColor(Color.WHITE); setHintTextColor(0xFF9DB0BD.toInt())
             maxLines = 3; filters = arrayOf(android.text.InputFilter.LengthFilter(2000))
         }
         panel.addView(input, LinearLayout.LayoutParams(-1, dp(58)))
@@ -586,7 +746,7 @@ class DesktopPetService : Service() {
             return
         }
         if (reply == null) return
-        lastCaption = (lastCaption + "\n\n喵伴：${reply.text}" + if (reply.audioError) "\n\n本次语音加载失败，文字回复已保留" else "").takeLast(12000)
+        lastCaption = (lastCaption + "\n\n${petName()}：${reply.text}" + if (reply.audioError) "\n\n本次语音加载失败，文字回复已保留" else "").takeLast(12000)
         chatText?.text = lastCaption
         if (watchEnabled) suggestedAction = reply.suggestion else chat.dismissSuggestion()
         renderSuggestion()

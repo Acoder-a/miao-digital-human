@@ -11,6 +11,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../app/app_controller.dart';
 import '../../services/api/travel_service.dart';
+import 'travel_real_map.dart';
 
 const _ink = Color(0xff345f78);
 const _muted = Color(0xff647987);
@@ -82,10 +83,45 @@ Widget _travelFieldLabel(String text) => Padding(
   ),
 );
 
-/// 将地图参考方案与购票入口放在同一张卡内；空状态只给一次简洁说明。
+Widget _baggageBadge(Map? baggage) {
+  if (baggage == null || baggage['badge'] == null) return const SizedBox.shrink();
+  final level = baggage['level']?.toString() ?? 'standard';
+  final isLowCost = level == 'low_cost' || baggage['free_checked'] == false;
+  final isTrain = level == 'train';
+  final bg = isLowCost
+      ? const Color(0xfffef2f2)
+      : isTrain
+          ? const Color(0xffeff6ff)
+          : const Color(0xffecfdf5);
+  final fg = isLowCost
+      ? const Color(0xffdc2626)
+      : isTrain
+          ? const Color(0xff1d4ed8)
+          : const Color(0xff047857);
+  final border = isLowCost
+      ? const Color(0xfffecaca)
+      : isTrain
+          ? const Color(0xffbfdbfe)
+          : const Color(0xffa7f3d0);
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+    decoration: BoxDecoration(
+      color: bg,
+      borderRadius: BorderRadius.circular(999),
+      border: Border.all(color: border),
+    ),
+    child: Text(
+      baggage['badge'].toString(),
+      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: fg),
+    ),
+  );
+}
+
+/// 将地图参考方案、托运政策标签与购票入口放在同一张卡内；空状态只给一次简洁说明。
 Widget _transportCard(Map transport, Map requirements) {
   final options = _maps(transport['options']);
-  final mode = transport['mode']?.toString() ?? '智能选择';
+  final mode = transport['mode']?.toString() ?? '智能对比';
+  final baggageGuide = transport['baggage_guide']?.toString() ?? '';
   return _sheet(
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -96,31 +132,45 @@ Widget _transportCard(Map transport, Map requirements) {
             const SizedBox(width: 10),
             const Expanded(
               child: Text(
-                '出发交通',
+                '跨城大交通与托运政策',
                 style: TextStyle(
-                  fontSize: 21,
+                  fontSize: 20,
                   fontWeight: FontWeight.bold,
                   color: _ink,
                 ),
               ),
             ),
-            Text(mode, style: const TextStyle(color: _muted)),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xffedf5fa),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                mode,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: _ink,
+                ),
+              ),
+            ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
         Text(
           '${transport['origin'] ?? '出发地未填写'}  →  ${transport['destination'] ?? requirements['destination'] ?? ''}',
-          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+          style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 6),
         Text(
           '${transport['departure_date'] ?? requirements['start_date'] ?? ''} · ${requirements['people'] ?? 1} 人 · 单程参考',
           style: const TextStyle(color: _muted),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
         if (transport['one_way_total'] is num)
           Padding(
-            padding: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.only(bottom: 12),
             child: Text(
               '${requirements['people'] ?? 1} 人单程参考合计 ¥${_money(transport['one_way_total'])}，返程与当地费用另计。',
               style: const TextStyle(
@@ -142,58 +192,86 @@ Widget _transportCard(Map transport, Map requirements) {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '暂未取得出行方案',
+                  '暂未取得跨城班次方案',
                   style: TextStyle(fontWeight: FontWeight.bold, color: _ink),
                 ),
                 SizedBox(height: 6),
                 Text(
-                  '可以先查看目的地行程，再到购票平台确认班次与价格。',
+                  '可以先查看目的地行程，再到 12306 或机票平台确认班次与票价。',
                   style: TextStyle(color: _muted, height: 1.5),
                 ),
               ],
             ),
           ),
-        ...options.take(5).map((option) {
+        ...options.take(6).map((option) {
           final allSegments = _maps(option['segments']);
           final major = allSegments
               .where((s) => ['flight', 'train', 'coach'].contains(s['mode']))
               .toList();
           final segments = major.isNotEmpty ? major : allSegments;
+          final baggage = option['baggage'] is Map ? option['baggage'] as Map : null;
+          final durationMin = option['duration_min'];
+          final durationText = durationMin is num && durationMin > 0
+              ? (durationMin >= 60
+                  ? '${durationMin ~/ 60}小时${durationMin % 60}分'
+                  : '$durationMin分钟')
+              : '';
           return Container(
             margin: const EdgeInsets.only(bottom: 12),
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               color: const Color(0xfff4f9fc),
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(16),
               border: Border.all(color: const Color(0xffdce8f0)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
+                Row(
                   children: [
-                    Text(
-                      option['value_rank'] == 1 ? '查询结果中参考价较低' : '备选方案',
-                      style: const TextStyle(fontSize: 12, color: _muted),
+                    if (option['mode_label'] != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: option['mode'] == 'flight'
+                              ? const Color(0xffe0f2fe)
+                              : const Color(0xffede9fe),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          option['mode_label'].toString(),
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: option['mode'] == 'flight'
+                                ? const Color(0xff0369a1)
+                                : const Color(0xff6d28d9),
+                          ),
+                        ),
+                      ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _baggageBadge(baggage),
                     ),
                     Text(
                       option['price'] == null
                           ? '参考价待确认'
-                          : '¥${_money(option['price'])} / 人',
+                          : '¥${_money(option['price'])}',
                       style: const TextStyle(
-                        fontSize: 22,
+                        fontSize: 20,
                         fontWeight: FontWeight.bold,
                         color: _ink,
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 ...segments.map(
                   (s) => Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.only(bottom: 6),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -203,43 +281,72 @@ Widget _transportCard(Map transport, Map requirements) {
                               .join(' · '),
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 4),
                         Text(
                           '${s['departure_station'] ?? s['start_info']?['start_name'] ?? '起点'} → ${s['arrive_station'] ?? s['end_info']?['end_name'] ?? '终点'}',
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 3),
                         Text(
-                          '${s['departure_time'] ?? '时间待确认'} → ${s['arrive_time'] ?? '时间待确认'}',
-                          style: const TextStyle(color: _muted, fontSize: 13),
+                          [
+                            '${s['departure_time'] ?? '时间待确认'} → ${s['arrive_time'] ?? '时间待确认'}',
+                            if (durationText.isNotEmpty) '约 $durationText',
+                          ].join(' · '),
+                          style: const TextStyle(color: _muted, fontSize: 12.5),
                         ),
                       ],
                     ),
                   ),
                 ),
+                if (baggage != null && baggage['detail'] != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      baggage['detail'].toString(),
+                      style: const TextStyle(
+                        color: _muted,
+                        fontSize: 11.5,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
               ],
             ),
           );
         }),
-        const SizedBox(height: 8),
-        FilledButton.tonalIcon(
-          onPressed: () async {
-            await launchUrl(
-              Uri.parse(
-                mode == '高铁/火车'
-                    ? 'https://www.12306.cn/'
-                    : 'https://m.ctrip.com/html5/flight/pages/first',
-              ),
-              mode: LaunchMode.externalApplication,
-            );
-          },
-          icon: const Icon(Icons.open_in_new, size: 18),
-          label: Text(mode == '高铁/火车' ? '到 12306 查实时车票' : '查实时机票'),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton.tonalIcon(
+              onPressed: () async {
+                await launchUrl(
+                  Uri.parse('https://www.12306.cn/'),
+                  mode: LaunchMode.externalApplication,
+                );
+              },
+              icon: const Icon(Icons.train_outlined, size: 17),
+              label: const Text('12306 查高铁'),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: () async {
+                await launchUrl(
+                  Uri.parse('https://m.ctrip.com/html5/flight/pages/first'),
+                  mode: LaunchMode.externalApplication,
+                );
+              },
+              icon: const Icon(Icons.flight_outlined, size: 17),
+              label: const Text('查实时机票'),
+            ),
+          ],
         ),
-        const SizedBox(height: 10),
-        const Text(
-          '地图方案供规划参考，票价与余票以购票时为准。托运行李额度需向航空公司确认。',
-          style: TextStyle(color: _muted, fontSize: 12, height: 1.5),
-        ),
+        if (baggageGuide.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Text(
+            baggageGuide,
+            style: const TextStyle(color: _muted, fontSize: 12, height: 1.5),
+          ),
+        ],
       ],
     ),
   );
@@ -679,7 +786,7 @@ class _TravelHomePageState extends State<TravelHomePage>
   final hotelBudget = TextEditingController();
   final chosen = <String>{};
   int days = 3, people = 1;
-  String transportMode = '智能选择';
+  String transportMode = '智能对比';
   DateTime date = DateTime.now().add(const Duration(days: 1));
   bool busy = false;
 
@@ -692,7 +799,13 @@ class _TravelHomePageState extends State<TravelHomePage>
   void fill(Map data) {
     origin.text = data['origin']?.toString() ?? '';
     destination.text = data['destination']?.toString() ?? '';
-    transportMode = data['transport_mode']?.toString() ?? '智能选择';
+    final rawMode = data['transport_mode']?.toString() ?? '智能对比';
+    transportMode = switch (rawMode) {
+      '智能选择' => '智能对比',
+      '高铁/火车' => '高铁优先',
+      '飞机' => '飞机优先',
+      _ => rawMode,
+    };
     budget.text = data['budget']?.toString() ?? '';
     hotelBudget.text = data['hotel_budget']?.toString() ?? '';
     days = ((data['days'] as num?)?.toInt() ?? 3).clamp(1, 7).toInt();
@@ -941,7 +1054,7 @@ class _TravelHomePageState extends State<TravelHomePage>
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
-                  children: ['智能选择', '飞机', '高铁/火车', '自驾']
+                  children: ['智能对比', '高铁优先', '飞机优先']
                       .map(
                         (mode) => ChoiceChip(
                           label: Text(mode),
@@ -1438,6 +1551,18 @@ class _TravelDetailPageState extends State<TravelDetailPage>
               const SizedBox(height: 14),
             ],
             if (day != null) ...[
+              if (day['theme'] != null && '${day['theme']}'.trim().isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Text(
+                    'Day ${day['day']} · ${day['theme']}',
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: _ink,
+                    ),
+                  ),
+                ),
               if (_maps(day['stops']).isEmpty) _note('当日暂无已核验地点，可作为自由活动日。'),
               ..._maps(day['stops']).asMap().entries.expand((entry) {
                 final poi = entry.value;
@@ -1459,10 +1584,32 @@ class _TravelDetailPageState extends State<TravelDetailPage>
                         Text('${poi['address']}'),
                         Text('建议停留 ${poi['stay_minutes']} 分钟'),
                         Text('开放时间：${poi['opening_hours'] ?? "未提供，请向场馆确认"}'),
+                        if (poi['tip'] != null && '${poi['tip']}'.trim().isNotEmpty)
+                          Container(
+                            width: double.infinity,
+                            margin: const EdgeInsets.only(top: 8),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: const Color(0xfffefce8),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: const Color(0xfffef08a)),
+                            ),
+                            child: Text(
+                              '📸 游玩贴士：${poi['tip']}',
+                              style: const TextStyle(
+                                color: Color(0xff854d0e),
+                                fontSize: 12.5,
+                                height: 1.45,
+                              ),
+                            ),
+                          ),
                         if (poi['hours_note'] != null)
-                          Text(
-                            poi['hours_note'].toString(),
-                            style: const TextStyle(color: _muted, fontSize: 12),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              poi['hours_note'].toString(),
+                              style: const TextStyle(color: _muted, fontSize: 12),
+                            ),
                           ),
                         TextButton.icon(
                           onPressed: () => attempt(() => _openMap(poi)),
@@ -1475,6 +1622,45 @@ class _TravelDetailPageState extends State<TravelDetailPage>
                   if (entry.key < legs.length) _leg(legs[entry.key]),
                 ];
               }),
+              if ((day['transport_tip'] != null && '${day['transport_tip']}'.isNotEmpty) ||
+                  (day['food'] != null && '${day['food']}'.isNotEmpty))
+                _sheet(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (day['transport_tip'] != null && '${day['transport_tip']}'.isNotEmpty)
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(Icons.directions_transit_outlined, size: 18, color: _ink),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '当日交通建议：${day['transport_tip']}',
+                                style: const TextStyle(height: 1.5),
+                              ),
+                            ),
+                          ],
+                        ),
+                      if (day['transport_tip'] != null && day['food'] != null)
+                        const SizedBox(height: 10),
+                      if (day['food'] != null && '${day['food']}'.isNotEmpty)
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(Icons.restaurant_outlined, size: 18, color: Color(0xffd97706)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '本地美食推荐：${day['food']}',
+                                style: const TextStyle(height: 1.5),
+                              ),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ),
               ...((day['notes'] as List?) ?? []).map(
                 (n) => _note(n.toString()),
               ),
@@ -1483,7 +1669,7 @@ class _TravelDetailPageState extends State<TravelDetailPage>
                   '/travel/plan/${widget.id}/map?day=${day['day']}',
                 ),
                 icon: const Icon(Icons.map),
-                label: const Text('打开路线地图与旅行手账'),
+                label: const Text('打开真实路网实景导览与手账'),
               ),
             ],
             const SizedBox(height: 22),
@@ -1532,70 +1718,181 @@ class _TravelDetailPageState extends State<TravelDetailPage>
                 ),
               ),
             ),
-            if (p['budget'] is Map)
+            if (p['budget'] is Map) _budgetCard(p['budget'] as Map, p['transport'] is Map ? p['transport'] as Map : null),
+            if (p['weather'] is Map)
+              _weather(
+                p['weather'] as Map,
+                clothingAdvice: p['clothing_advice']?.toString(),
+              ),
+            if (p['tips'] is List && (p['tips'] as List).isNotEmpty)
               _sheet(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      '预算备忘',
-                      style: TextStyle(
-                        fontSize: 20,
-                        color: _ink,
-                        fontWeight: FontWeight.bold,
+                    const Row(
+                      children: [
+                        Icon(Icons.tips_and_updates_outlined, color: Color(0xffd97706)),
+                        SizedBox(width: 8),
+                        Text(
+                          '避坑与实用贴士',
+                          style: TextStyle(
+                            fontSize: 19,
+                            color: _ink,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    ...(p['tips'] as List).asMap().entries.map(
+                      (e) => Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${e.key + 1}. ',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: _ink,
+                              ),
+                            ),
+                            Expanded(
+                              child: Text(
+                                e.value.toString(),
+                                style: const TextStyle(height: 1.45),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                    Text('平均每日全员额度：¥${p['budget']['per_day']}'),
-                    if (p['transport'] is Map &&
-                        p['transport']['round_trip_estimate'] != null)
-                      Text(
-                        '往返大交通地图票价参考：¥${p['transport']['round_trip_estimate']}（全员估算，尚需确认余票）',
-                      ),
-                    if (p['budget']['transport_reserve'] != null)
-                      Text(
-                        '往返大交通预留：¥${p['budget']['transport_reserve']}（每人约 ¥${p['budget']['transport_reserve_per_person']}，不是实时报价）',
-                      ),
-                    ...((p['budget']['allocation'] as Map?) ?? {}).entries.map(
-                      (e) => Text('${e.key}：¥${e.value}（建议）'),
-                    ),
-                    _note(p['budget']['note'].toString()),
                   ],
                 ),
               ),
-            if (p['weather'] is Map) _weather(p['weather'] as Map),
-            _sheet(
-              child: ExpansionTile(
-                title: const Text('执行记录与数据来源'),
-                children: [
-                  ..._maps(p['stages']).map(
-                    (s) => ListTile(
-                      dense: true,
-                      title: Text(s['title'].toString()),
-                      subtitle: Text(s['at'].toString()),
-                    ),
-                  ),
-                  ..._maps(p['audit']).map(
-                    (a) => ListTile(
-                      dense: true,
-                      leading: Icon(
-                        a['success'] == true
-                            ? Icons.check_circle_outline
-                            : Icons.error_outline,
-                      ),
-                      title: Text(a['tool'].toString()),
-                      subtitle: Text(
-                        '${a['source']} · ${a['duration_ms']} ms\n${a['at']}',
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ],
         ],
       ),
     );
   }
+
+  Widget _budgetCard(Map budget, Map? transport) {
+    final total = (budget['total'] as num?)?.toDouble() ?? 1.0;
+    final allocation = (budget['allocation'] as Map?) ?? {};
+    final barColors = [
+      const Color(0xff3b82f6),
+      const Color(0xfff59e0b),
+      const Color(0xff8b5cf6),
+      const Color(0xff10b981),
+      const Color(0xffec4899),
+    ];
+    return _sheet(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.account_balance_wallet_outlined, color: _ink),
+              SizedBox(width: 8),
+              Text(
+                '五维预算分配',
+                style: TextStyle(
+                  fontSize: 20,
+                  color: _ink,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              _statChip('总预算', '¥${_money(budget['total'])}'),
+              _statChip('日均额度', '¥${_money(budget['per_day'])}'),
+              if (budget['per_person'] != null)
+                _statChip('人均预算', '¥${_money(budget['per_person'])}'),
+            ],
+          ),
+          const SizedBox(height: 14),
+          ...allocation.entries.toList().asMap().entries.map((entry) {
+            final idx = entry.key;
+            final e = entry.value;
+            final val = (e.value as num?)?.toDouble() ?? 0.0;
+            final ratio = total > 0 ? (val / total).clamp(0.0, 1.0) : 0.0;
+            final color = barColors[idx % barColors.length];
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        '${e.key}（${(ratio * 100).round()}%）',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        '¥${_money(val)}',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: color,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(999),
+                    child: LinearProgressIndicator(
+                      value: ratio,
+                      minHeight: 7,
+                      backgroundColor: const Color(0xffe2e8f0),
+                      valueColor: AlwaysStoppedAnimation<Color>(color),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
+          if (transport != null && transport['round_trip_estimate'] != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 6),
+              child: Text(
+                '往返大交通参考：¥${transport['round_trip_estimate']}（以实时出票为准）',
+                style: const TextStyle(color: _ink, fontSize: 13),
+              ),
+            ),
+          if (budget['note'] != null) _note(budget['note'].toString()),
+        ],
+      ),
+    );
+  }
+
+  Widget _statChip(String label, String value) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+    decoration: BoxDecoration(
+      color: const Color(0xffedf5fa),
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label, style: const TextStyle(fontSize: 11, color: _muted)),
+        Text(
+          value,
+          style: const TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.bold,
+            color: _ink,
+          ),
+        ),
+      ],
+    ),
+  );
 
   Widget _leg(Map leg) => _sheet(
     child: ExpansionTile(
@@ -1612,8 +1909,7 @@ class _TravelDetailPageState extends State<TravelDetailPage>
             subtitle: Text(
               [
                 ...(r['instructions'] as List? ?? []),
-                if (r['price'] != null) '地图返回票价：${r['price']} 元（出行时确认）',
-                '${r['source']} · ${r['fetched_at']}',
+                if (r['price'] != null) '参考票价：${r['price']} 元（出行时确认）',
               ].join('\n'),
             ),
           ),
@@ -1624,31 +1920,133 @@ class _TravelDetailPageState extends State<TravelDetailPage>
       ],
     ),
   );
-  Widget _weather(Map weather) => _sheet(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          '天气备忘',
-          style: TextStyle(
-            fontSize: 20,
-            color: _ink,
-            fontWeight: FontWeight.bold,
+
+  Widget _weather(Map weather, {String? clothingAdvice}) {
+    final now = weather['now'] is Map ? weather['now'] as Map : const {};
+    final forecasts = _maps(
+      weather['forecasts'] ?? (weather['data'] as Map?)?['forecasts'],
+    );
+    return _sheet(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.wb_sunny_outlined, color: Color(0xffea580c)),
+              SizedBox(width: 8),
+              Text(
+                '实时天气与穿衣建议',
+                style: TextStyle(
+                  fontSize: 20,
+                  color: _ink,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
           ),
-        ),
-        ..._maps((weather['data'] as Map?)?['forecasts']).map(
-          (f) => Text(
-            '${f['date']}  ${f['text_day'] ?? ""}  ${f['low'] ?? "?"}～${f['high'] ?? "?"}℃',
-          ),
-        ),
-        _note(weather['note'].toString()),
-        Text(
-          '${weather['source']} · ${weather['fetched_at']}',
-          style: const TextStyle(fontSize: 12),
-        ),
-      ],
-    ),
-  );
+          const SizedBox(height: 12),
+          if (now['temp'] != null)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xffeff6ff), Color(0xfff0f9ff)],
+                ),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xffbfdbfe)),
+              ),
+              child: Row(
+                children: [
+                  Text(
+                    '${now['temp']}°C',
+                    style: const TextStyle(
+                      fontSize: 30,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xff1d4ed8),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${now['text'] ?? ''} · ${now['city'] ?? ''} ${now['district'] ?? ''}'.trim(),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 15,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '体感 ${now['feels_like'] ?? now['temp']}°C · 湿度 ${now['rh'] ?? '-'}% · ${now['wind_dir'] ?? ''}${now['wind_class'] ?? ''}',
+                          style: const TextStyle(color: _muted, fontSize: 12.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (forecasts.isNotEmpty)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: forecasts.take(4).map(
+                (f) => Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xfff8fafc),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xffe2e8f0)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${f['date'] ?? ''} ${f['week'] ?? ''}'.trim(),
+                        style: const TextStyle(fontSize: 11.5, color: _muted),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${f['text_day'] ?? ''} ${f['low'] ?? '?'}～${f['high'] ?? '?'}℃',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: _ink,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ).toList(),
+            ),
+          if (clothingAdvice != null && clothingAdvice.trim().isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xfffefce8),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xfffef08a)),
+              ),
+              child: Text(
+                '👕 穿衣与错峰建议：$clothingAdvice',
+                style: const TextStyle(
+                  color: Color(0xff854d0e),
+                  fontSize: 13,
+                  height: 1.5,
+                ),
+              ),
+            ),
+          ],
+          if (weather['note'] != null) _note(weather['note'].toString()),
+        ],
+      ),
+    );
+  }
 }
 
 class TravelMapPage extends StatefulWidget {
@@ -1662,13 +2060,17 @@ class TravelMapPage extends StatefulWidget {
 class _TravelMapPageState extends State<TravelMapPage>
     with _TravelConnection<TravelMapPage> {
   Map<String, dynamic>? plan;
+  Map<String, dynamic>? guideData;
   Uint8List? bytes;
   late int selected = widget.day;
-  bool practical = false, loading = false, exporting = false;
+  bool practical = true, loading = false, exporting = false, cruising = false;
+  String travelMode = 'walking';
+  String mapStyle = 'comic';
   WebViewController? web;
   Map<String, dynamic>? poi;
   int revision = 0;
   String? webError;
+
   @override
   void connected() {
     load();
@@ -1680,29 +2082,28 @@ class _TravelMapPageState extends State<TravelMapPage>
     setState(() {
       loading = true;
       error = null;
-      bytes = null;
+      cruising = false;
     });
     try {
       final p = await service!.get('/plans/${widget.id}');
       final days = _maps(p['days']);
       final day = days.where((d) => d['day'] == selected).firstOrNull;
-      final image = day?['map'] != null
-          ? await service!.image(widget.id, selected)
-          : null;
+      final guide = await service!.get(
+        '/plans/${widget.id}/route-guide?day=$selected&mode=$travelMode',
+      );
+      Uint8List? image;
+      if (!practical && day?['map'] != null) {
+        image = await service!.image(widget.id, selected);
+      }
       if (!mounted || generation != revision) return;
       setState(() {
         plan = p;
-        bytes = image;
+        guideData = guide;
+        if (image != null) bytes = image;
+        final stops = _maps(day?['stops']);
+        poi = stops.isNotEmpty ? stops.first : null;
       });
-      final stops = _maps(day?['stops']);
-      if (stops.isNotEmpty) {
-        selectPoi(stops.first);
-      } else {
-        setState(() {
-          poi = null;
-          web = null;
-        });
-      }
+      _renderRealMap(guide);
     } catch (e) {
       if (mounted && generation == revision) {
         setState(() => error = travelError(e));
@@ -1712,41 +2113,79 @@ class _TravelMapPageState extends State<TravelMapPage>
     }
   }
 
-  void selectPoi(Map<String, dynamic> value) {
-    final uri = Uri.tryParse(value['map_url']?.toString() ?? '');
-    if (uri == null ||
-        uri.scheme != 'https' ||
-        uri.host != 'api.map.baidu.com') {
-      return;
+  Future<void> _ensureJournalImage() async {
+    if (service == null || bytes != null) return;
+    final days = _maps(plan?['days']);
+    final day = days.where((d) => d['day'] == selected).firstOrNull;
+    if (day?['map'] == null) return;
+    setState(() => loading = true);
+    try {
+      final image = await service!.image(widget.id, selected);
+      if (mounted) setState(() => bytes = image);
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => loading = false);
     }
+  }
+
+  void _renderRealMap(Map<String, dynamic> guide) {
+    final centerRaw = guide['center'] as List? ?? [32.06, 118.85];
+    final center = [
+      (centerRaw[0] as num).toDouble(),
+      (centerRaw[1] as num).toDouble(),
+    ];
+    final nodes = _maps(guide['nodes']);
+    final routeMcp = guide['route_mcp'] is Map
+        ? Map<String, dynamic>.from(guide['route_mcp'] as Map)
+        : <String, dynamic>{};
+    final weather = guide['weather'] is Map
+        ? Map<String, dynamic>.from(guide['weather'] as Map)
+        : <String, dynamic>{};
+
+    final html = buildRealRoadMapHtml(
+      destination: '${guide['destination'] ?? plan?['requirements']?['destination'] ?? ''}',
+      day: selected,
+      center: center,
+      zoom: (guide['zoom'] as num?)?.toInt() ?? 14,
+      nodes: nodes,
+      routeMcp: routeMcp,
+      weather: weather,
+      travelMode: travelMode,
+      mapStyle: mapStyle,
+    );
     final controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setNavigationDelegate(
-        NavigationDelegate(
-          onNavigationRequest: (request) {
-            final u = Uri.tryParse(request.url);
-            return u != null &&
-                    u.scheme == 'https' &&
-                    (u.host == 'baidu.com' || u.host.endsWith('.baidu.com'))
-                ? NavigationDecision.navigate
-                : NavigationDecision.prevent;
-          },
-          onWebResourceError: (e) {
-            if (mounted && e.isForMainFrame == true) {
-              setState(() => webError = '百度地图页面暂不可用，可点击下方按钮在浏览器打开');
-            }
-          },
-        ),
-      );
+      ..loadHtmlString(html);
     setState(() {
-      poi = value;
       web = controller;
       webError = null;
     });
-    attempt(() => controller.loadRequest(uri));
+  }
+
+  void _switchMapStyle(String style) {
+    setState(() => mapStyle = style);
+    web?.runJavaScript("window.setMapStyle && window.setMapStyle('$style');");
+  }
+
+  void _toggleCruise() {
+    final next = !cruising;
+    setState(() => cruising = next);
+    web?.runJavaScript('window.toggleCruise && window.toggleCruise($next);');
+  }
+
+  void _fitAll() {
+    setState(() => cruising = false);
+    web?.runJavaScript('window.fitAll && window.fitAll();');
+  }
+
+  void _focusStop(String id, Map<String, dynamic> stopObj) {
+    setState(() => poi = stopObj);
+    final escaped = id.replaceAll("'", "\\'");
+    web?.runJavaScript("window.focusNode && window.focusNode('$escaped');");
   }
 
   Future<void> export(bool share) async {
+    await _ensureJournalImage();
     if (bytes == null || exporting) return;
     setState(() => exporting = true);
     await attempt(() async {
@@ -1771,38 +2210,82 @@ class _TravelMapPageState extends State<TravelMapPage>
     final days = _maps(plan?['days']);
     final day = days.where((d) => d['day'] == selected).firstOrNull;
     final stops = _maps(day?['stops']);
+    final routeMcp = guideData?['route_mcp'] is Map
+        ? guideData!['route_mcp'] as Map
+        : const {};
+    final legs = _maps(routeMcp['legs']);
+    final totalDistM = (routeMcp['total_distance_m'] as num?)?.toInt() ?? 0;
+    final totalMin = (routeMcp['total_duration_min'] as num?)?.toInt() ?? 0;
+
+    String fmtDist(int m) => m < 1000 ? '${m}m' : '${(m / 1000).toStringAsFixed(1)}km';
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('旅行地图'),
+        title: const Text('真实路网导览'),
         actions: [IconButton(onPressed: load, icon: const Icon(Icons.refresh))],
       ),
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '${plan?['requirements']?['destination'] ?? ""} · Day $selected',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: _ink,
-                    ),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  ChoiceChip(
+                    label: const Text('🗺️ 真实路网'),
+                    selected: practical,
+                    onSelected: (_) => setState(() => practical = true),
                   ),
-                ),
-                ChoiceChip(
-                  label: const Text('手账图'),
-                  selected: !practical,
-                  onSelected: (_) => setState(() => practical = false),
-                ),
-                const SizedBox(width: 8),
-                ChoiceChip(
-                  label: const Text('实用地图'),
-                  selected: practical,
-                  onSelected: (_) => setState(() => practical = true),
-                ),
-              ],
+                  const SizedBox(width: 6),
+                  ChoiceChip(
+                    label: const Text('🎨 手账图'),
+                    selected: !practical,
+                    onSelected: (_) {
+                      setState(() => practical = false);
+                      _ensureJournalImage();
+                    },
+                  ),
+                  if (practical) ...[
+                    const SizedBox(width: 10),
+                    for (final m in const [
+                      ('walking', '🚶 步行'),
+                      ('riding', '🚲 骑行'),
+                      ('driving', '🚗 驾车'),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          label: Text(m.$2),
+                          selected: travelMode == m.$1,
+                          onSelected: loading
+                              ? null
+                              : (_) {
+                                  setState(() => travelMode = m.$1);
+                                  load();
+                                },
+                        ),
+                      ),
+                    ChoiceChip(
+                      label: Text(mapStyle == 'comic' ? '🎨 实景漫画' : '🛰️ 卫星实景'),
+                      selected: true,
+                      onSelected: (_) => _switchMapStyle(
+                        mapStyle == 'comic' ? 'satellite' : 'comic',
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    ActionChip(
+                      label: Text(cruising ? '⏸ 停止漫游' : '🚌 沿路漫游'),
+                      onPressed: _toggleCruise,
+                    ),
+                    const SizedBox(width: 6),
+                    ActionChip(
+                      label: const Text('全景'),
+                      onPressed: _fitAll,
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
           if (loading) const LinearProgressIndicator(),
@@ -1811,102 +2294,107 @@ class _TravelMapPageState extends State<TravelMapPage>
               padding: const EdgeInsets.all(12),
               child: _note(error!, warning: true),
             ),
-          if (practical && webError != null) _note(webError!, warning: true),
           Expanded(
             child: practical
                 ? web == null
-                      ? const Center(child: Text('暂无可展示地点'))
-                      : WebViewWidget(key: ValueKey(web), controller: web!)
+                    ? const Center(child: Text('正在加载真实路网导览…'))
+                    : WebViewWidget(key: ValueKey(web), controller: web!)
                 : bytes == null
-                ? const Center(child: Text('当日手账图尚未生成，请查看行程中的提示'))
-                : InteractiveViewer(
-                    minScale: 0.6,
-                    maxScale: 5,
-                    child: Center(
-                      child: Image.memory(bytes!, fit: BoxFit.contain),
-                    ),
-                  ),
+                    ? const Center(child: Text('当日手账图尚未生成，可先使用真实路网导览'))
+                    : InteractiveViewer(
+                        minScale: 0.6,
+                        maxScale: 5,
+                        child: Center(
+                          child: Image.memory(bytes!, fit: BoxFit.contain),
+                        ),
+                      ),
           ),
           SafeArea(
             top: false,
             child: Container(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
               color: Colors.white,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (practical && totalDistM > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        '全程 ${fmtDist(totalDistM)} · 交通耗时约 $totalMin 分钟 · 点击站点查看攻略与下一站耗时',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: _ink,
+                        ),
+                      ),
+                    ),
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: Row(
-                      children: days
-                          .map(
-                            (d) => Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: ChoiceChip(
-                                label: Text('Day ${d['day']}'),
-                                selected: selected == d['day'],
-                                onSelected: loading
-                                    ? null
-                                    : (_) {
-                                        setState(
-                                          () => selected = d['day'] as int,
-                                        );
-                                        load();
-                                      },
+                      children: [
+                        ...days.map(
+                          (d) => Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              label: Text('Day ${d['day']}'),
+                              selected: selected == d['day'],
+                              onSelected: loading
+                                  ? null
+                                  : (_) {
+                                      setState(() {
+                                        selected = d['day'] as int;
+                                        bytes = null;
+                                      });
+                                      load();
+                                    },
+                            ),
+                          ),
+                        ),
+                        if (practical)
+                          for (var i = 0; i < stops.length; i++) ...[
+                            ActionChip(
+                              label: Text('${i + 1}. ${stops[i]['name']}'),
+                              onPressed: () => _focusStop(
+                                '${stops[i]['id'] ?? 's${i + 1}'}',
+                                stops[i],
                               ),
                             ),
-                          )
-                          .toList(),
-                    ),
-                  ),
-                  if (practical)
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: stops
-                            .map(
-                              (p) => TextButton(
-                                onPressed: () => selectPoi(p),
+                            if (i < legs.length && (legs[i]['distance_m'] as num? ?? 0) > 0)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 4),
                                 child: Text(
-                                  '${stops.indexOf(p) + 1}. ${p['name']}',
+                                  '${fmtDist((legs[i]['distance_m'] as num).toInt())}/${legs[i]['duration_min']}分→',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: _muted,
+                                  ),
                                 ),
                               ),
-                            )
-                            .toList(),
-                      ),
+                          ],
+                      ],
                     ),
-                  if (practical && poi != null)
-                    Text(
-                      '${poi!['name']} · ${poi!['address']}',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  const Text(
-                    '手账图为路线示意；实用地图由百度地图提供。',
-                    style: TextStyle(color: _muted, fontSize: 12),
                   ),
+                  const SizedBox(height: 4),
                   Wrap(
-                    spacing: 12,
+                    spacing: 10,
                     children: [
                       TextButton.icon(
                         onPressed: poi == null
                             ? null
                             : () => attempt(() => _openMap(poi!)),
-                        icon: const Icon(Icons.navigation_outlined),
-                        label: const Text('导航'),
+                        icon: const Icon(Icons.navigation_outlined, size: 18),
+                        label: const Text('外部导航'),
                       ),
                       TextButton.icon(
-                        onPressed: bytes == null || exporting
-                            ? null
-                            : () => export(false),
-                        icon: const Icon(Icons.download_outlined),
-                        label: const Text('保存图片'),
+                        onPressed: exporting ? null : () => export(false),
+                        icon: const Icon(Icons.download_outlined, size: 18),
+                        label: const Text('保存手账图'),
                       ),
                       TextButton.icon(
-                        onPressed: bytes == null || exporting
-                            ? null
-                            : () => export(true),
-                        icon: const Icon(Icons.share_outlined),
+                        onPressed: exporting ? null : () => export(true),
+                        icon: const Icon(Icons.share_outlined, size: 18),
                         label: const Text('分享'),
                       ),
                     ],
